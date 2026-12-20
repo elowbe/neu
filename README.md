@@ -1,0 +1,74 @@
+# Neu Community
+
+Neu is a desktop editor for visual programs. Connect nodes to process text, images, audio or video, run a `.neu` graph, or package it as a Java application. This community build combines the Neu editor, JInteractive UI and Loom runtime in one Maven project.
+
+## Build and run
+
+Install a **JDK 21** and **Maven 3.9**. Run these commands from the repository root. Check that `mvn -version` reports Java 21. The first build downloads dependencies from Maven Central.
+
+```sh
+mvn -version
+mvn clean verify
+java -jar target/neu.jar
+```
+
+`verify` runs the tests and builds the desktop application. Keep `target/neu.jar` and the adjacent `target/lib/` directory together when moving it. The default build needs no sibling projects, privately installed artifacts, API keys or models. Launching the editor requires a graphical desktop.
+
+### Try the example
+
+1. Choose **File → Open** and select [examples/hello.neu](examples/hello.neu).
+2. Click **Run** or choose **Edit → Run**. The Text node sends `Hello from Neu` to the Console node. Look in the terminal where you launched Neu.
+3. Change the text and run it again. Use **File → Save As** to keep your own copy.
+
+For a larger program, choose **Project → New Project**. Neu creates `project.json`, an entry graph at `src/main.neu`, `lib/` for modules, `res/` for resources and `bin/` for builds. **Project → Run Project** runs the entry graph. **Project → Build Project** creates an application. Test exported graphs with the tools and native libraries their nodes use.
+
+## Testing
+
+| Command | What it checks |
+| --- | --- |
+| `mvn test` | Headless editor, UI, graph runtime, project and local HTTP tests |
+| `mvn clean verify` | Also loads the example through the packaged editor and verifies the exported graph’s output in a separate JVM |
+| `mvn -Pextended-tests clean verify` | Adds media processing, command-line integrations and Python worker tests |
+
+The tests use temporary data folders and local loopback servers. The extended suite expects a POSIX shell, Python 3, Git, curl, FFmpeg with libx264 and ffprobe on `PATH`. Run it as a regular user. Live model inference and third-party accounts are separate from these tests. The [System One](src/com/loom/systemone/README.md#verification) and [Marigold](src/com/loom/marigold/README.md#verification) guides cover the Python suites.
+
+## Configuration
+
+- **App data** defaults to `~/Library/Application Support/Neu Community` on macOS, `%APPDATA%\Neu Community` on Windows and `$XDG_DATA_HOME/neu-community` or `~/.local/share/neu-community` on Linux. Set `NEU_COMMUNITY_HOME` or use `java -Dapp.dir=/absolute/path -jar target/neu.jar`. The JVM option takes precedence. To try the build separately, use an empty directory. Startup leaves files in the working directory alone.
+- **Graphics** uses Vulkan when available and falls back to Java2D. For graphics issues, try `java -Djinteractive.renderer=java2d -Dloom.gpu=false -jar target/neu.jar`. This selects Java2D for the editor and disables Loom Vulkan compute.
+- **Native libraries** are selected at build time for Apple Silicon or Intel macOS, Windows x64 and Linux x64. Build on the system where you plan to run Neu. The desktop launch was tested on Apple Silicon macOS.
+- **Optional nodes** can require external programs, credentials, Python environments or large model downloads. Configure those only when using the relevant nodes.
+
+## Running graphs safely
+
+Treat graphs and custom Groovy nodes as executable code. They can read and write files, start processes, install software and contact network services with your permissions. Review them before opening or running them. Keep credentials outside graphs and inspect project resources before sharing an export.
+
+HTTP server nodes bind to `127.0.0.1` by default and allow same-origin browser requests. To allow one additional origin, set `-Dneu.http.origin=https://example.org` before `-jar`. Set `-Dneu.http.bind` only when you intend to expose a listener. Generated containers bind inside the container to allow port publishing. Request bodies are limited to 16 MiB. HTTPS clients verify certificates, and creating a local certificate leaves the system trust store unchanged.
+
+## Source layout
+
+| Path | Contents |
+| --- | --- |
+| [src/com/neoloom](src/com/neoloom) and [src/clovis](src/clovis) | Desktop editor, projects, builds, integrations and guided tutorials |
+| [src/com/jinteractive](src/com/jinteractive) | Windowing, UI components, rendering and media |
+| [src/com/loom](src/com/loom) | Graph execution, [nodes](src/com/loom/graph/nodes), workers and compute shaders |
+| [res](res) and [benchmarks.json](benchmarks.json) | Desktop resources, examples for the assistant and benchmark definitions |
+| [test](test) | Java and Python tests and local fixtures |
+
+## License
+
+The [MIT License](LICENSE) covers the Neu Community source code, including JInteractive and the Loom runtime. It permits commercial use, modification, redistribution and sale, including in closed-source products. Elowbe Software LLC retains copyright in its original work. Include the copyright and permission notices with every copy or substantial portion of the software.
+
+The desktop and exported application JARs include the notices in `META-INF/neu/`. Third-party components keep their own licenses. The bundled Space Mono and Geist Mono fonts have separate [copyright notices and license terms](res/OFL.txt).
+
+## Trademarks and forks
+
+The MIT license grants no rights to Elowbe’s names, logos or branding. For a public fork or a redistributed build, choose your own name and artwork and clearly identify your project as unofficial. The [trademark policy](TRADEMARK.md) lists the brand assets and gives an example of how to credit Neu.
+
+### Building a fork
+
+The editor runs without a publisher account, update service or remote tool catalog. To update a source build, rebuild from your chosen revision and replace the JAR and its `lib/` folder together. Add trusted local graphs through **Settings → Tools**.
+
+Set your own `<name>`, `<groupId>` and `<artifactId>` in [pom.xml](pom.xml), replace the brand assets in [res](res/) and run `mvn clean verify`. The name determines the window title, default data folder and environment override. For example, `Example Studio` uses `EXAMPLE_STUDIO_HOME`. Exported graphs inherit that build’s data folder. Default native package identifiers start with the Maven group and artifact IDs. Set your own icon, identifier and vendor in Build Settings when publishing an app.
+
+A fresh installation starts with its own settings. Copy only projects and tools you trust. Pointing different builds at the same folder shares credentials, settings and executable custom nodes. A separate folder does not sandbox a graph or hide credentials inherited from the shell.

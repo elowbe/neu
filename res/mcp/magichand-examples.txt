@@ -1,0 +1,1318 @@
+Notes:
+- createinput and createoutput types:  Text, Select, Number, Boolean, JSON, Image, Video, List, File, Any
+- use org.json for any JSON needs
+- Code must be written in one line with escaped special characters \n,\"
+Examples:
+Current Graph:
+(empty)
+
+Instructions: Build a module with Number inputs a, b, c and a Number output y that computes y = (a + 2*b)^2 / (c - 1), then test it. Uses names and terminal labels (module input, module output, calculation, math, formula).
+a = createinput Number a
+b = createinput Number b
+c = createinput Number c
+y = createoutput Number y
+twoB = create Multiplication
+set @twoB "a" 2
+connect @b "output" @twoB "b"
+sum = create Addition
+connect @a "output" @sum "a"
+connect @twoB "output" @sum "b"
+square = create Power
+connect @sum "output" @square "base"
+set @square "exponent" 2
+cMinus1 = create Subtraction
+connect @c "output" @cMinus1 "a"
+set @cMinus1 "b" 1
+ratio = create Division
+connect @square "output" @ratio "a"
+connect @cMinus1 "output" @ratio "b"
+connect @ratio "output" @y "value"
+# Then test with run_graph {"inputs": {"a": 3, "b": 4, "c": 6}} and check "Module outputs: y = 24.2".
+**************************
+Current Graph:
+(a simple graph)
+
+Instructions: Copy the value from terminal 12345 to terminal 67890.
+0: goto 12345
+1: get
+2: goto 67890
+3: set @1
+**************************
+Current Graph:
+Text Node (ID: 410000111)
+Label: "text_1"
+Terminals: input (ID: 901111), output (ID: 901112)
+
+Instructions: Set and get values via hand hover (remember: hand must be at the display).
+0: getid 410000111 "input"
+1: goto @0
+2: set "Hello, MagicHand!"
+3: get
+4: append "\nAppended line."
+5: get
+**************************
+Current Graph:
+Temporary nodes to clean up
+Nodes: 600100001, 600100002, 600100003
+
+Instructions: Bulk-select and delete.
+0: select node byid 600100001
+1: select node byid 600100002
+2: select node byid 600100003
+3: list selected
+4: delete selected
+**************************
+Current Graph:
+Auto Comfy U I Workflow Node (ID: 1082720857)
+Title: "upscale.json"
+Inputs include: 13.(UpscaleModelLoader): model_name, etc.
+
+Instructions: Work with complex terminal labels and then patch the value in-place.
+0: getid 1082720857 "13.(UpscaleModelLoader): model_name"
+1: goto @0
+2: set "GreatUpscale.pth"
+3: patch "GreatUpscale.pth" "GreatUpscaleV2.pth"   # surgical rename
+4: get
+**************************
+Current Graph:
+(empty)
+
+Instructions: Create a `UiCanvasNode` that calls a free, open, no-API-key weather API (Open-Meteo) via HTTPS and displays current weather. Press 'R' to refresh on demand.
+0: create UiWindowNode
+1: create UiCanvasNode
+2: create TextNode
+3: getid @0 "ui"
+4: getid @1 "parent"
+5: connect @3 @4
+6: getid @1 "width"
+7: goto @6
+8: set 480
+9: getid @1 "height"
+10: goto @9
+11: set 160
+12: getid @0 "title"
+13: goto @12
+14: set "Weather (Open-Meteo)"
+15: getid @2 "input"
+16: goto @15
+17: set "import groovy.transform.Field\nimport org.json.JSONObject\nimport com.jinteractive.gui.OptionsDisplay\n@Field double lat=37.7749, lon=-122.4194\n@Field String city=\"San Francisco"\n@Field String weatherText="Loading..."\n@Field String errorText=null\n@Field float timeSinceFetch=0f\n@Field float fetchInterval=300f\n@Field boolean initialized=false\n\nvoid init(){ initialized=true; fetchNow(); }\n\nString fetchNow(){\n try{\n String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon+"&current_weather=true";\n String resp=OptionsDisplay.get(url);\n def json=new JSONObject(resp);\n def cw=json.has("current_weather") ? json.getJSONObject("current_weather") : null;\n if(cw==null){ errorText="No current weather"; return errorText; }\n double t=cw.optDouble("temperature", 0.0d);\n double ws=cw.optDouble("windspeed", 0.0d);\n double wd=cw.optDouble("winddirection", 0.0d);\n String now=new java.text.SimpleDateFormat("HH:mm").format(new Date());\n weatherText=String.format("%s — %.1f°C, wind %.0f km/h (%.0f°) — %s", city, t, ws, wd, now);\n errorText=null;\n return null;\n }catch(Throwable ex){ errorText=String.valueOf(ex.getMessage()); return errorText; }\n}\n\nvoid tick(Float delta){\n if(!initialized) init();\n float dt=(delta!=null?delta.floatValue():0.016f);\n timeSinceFetch+=dt;\n if(timeSinceFetch>=fetchInterval){ timeSinceFetch=0f; fetchNow(); }\n}\n\nvoid draw(Graphics2D g2d){\n if(!initialized) init();\n g2d.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);\n g2d.setColor(new java.awt.Color(20,30,45));\n g2d.fillRect(0,0,uiWidth,uiHeight);\n g2d.setColor(new java.awt.Color(240,240,250));\n g2d.setFont(new java.awt.Font("SansSerif", java.awt.Font.BOLD, 20));\n g2d.drawString("Weather (Open-Meteo, no API key)", 12, 28);\n g2d.setFont(new java.awt.Font("SansSerif", java.awt.Font.PLAIN, 16));\n if(errorText!=null){\n g2d.setColor(new java.awt.Color(255,120,120));\n g2d.drawString("Error: "+errorText, 12, 56);\n } else {\n g2d.setColor(new java.awt.Color(210,230,255));\n g2d.drawString(weatherText, 12, 56);\n }\n g2d.setColor(new java.awt.Color(160,180,200));\n g2d.drawString("Press R to refresh now", 12, uiHeight-12);\n}\n\nvoid keyDown(KeyEvent e){ if(e!=null && e.getKeyCode()==KeyEvent.VK_R){ timeSinceFetch=0f; fetchNow(); } }\nvoid destroy(){}\nvoid mouseDown(ButtonType b){}\nvoid mouseUp(ButtonType b){}\nvoid scroll(int a){}\nvoid keyUp(KeyEvent e){}"
+18: getid @2 "output"
+19: getid @1 "script"
+20: connect @18 @19
+**************************
+Note: Always default to APIs that are free and open, and when possible, choose ones that do not require API keys. This example uses Open‑Meteo, which is free and requires no API key.
+Current Graph:
+(empty)
+
+Instructions: Use a `UiButtonNode` to trigger a short fireworks animation on a `UiCanvasNode`. The canvas script reads a global key `celebrate_trigger` to know when the button was pressed, then a `DelayNode` resets the trigger to false. This shows how canvas scripts can use `globals` to react to outside UI nodes.
+0: create Global
+1: create UiButton
+2: create UiCanvas
+3: create Text
+4: create UiWindow
+5: getid @0 "key"
+6: goto @5
+7: set "celebrate_trigger"
+8: getid @1 "text"
+9: goto @8
+10: set "Celebrate"
+11: getid @2 "width"
+12: goto @11
+13: set 400.0
+14: getid @2 "height"
+15: goto @14
+16: set 300.0
+17: getid @3 "input"
+18: goto @17
+19: set "import groovy.transform.Field\n@Field int N = 200;\n@Field float[] px = new float[N];\n@Field float[] py = new float[N];\n@Field float[] vx = new float[N];\n@Field float[] vy = new float[N];\n@Field float[] life = new float[N];\n@Field boolean initialized = false;\n\nvoid init(){\n  for(int i=0;i<N;i++){ life[i] = 0f; }\n  initialized = true;\n}\n\n// Accept Double/Float by using double params, then cast internally\nvoid spawnFireworks(double cx, double cy){\n  float fx = (float)cx, fy = (float)cy;\n  int spawned = 0;\n  for(int i=0;i<N && spawned<80;i++){\n    if(life[i] <= 0f){\n      double a = Math.random()*Math.PI*2.0;\n      double s = 120.0 + Math.random()*240.0;\n      px[i] = fx; py[i] = fy;\n      vx[i] = (float)(Math.cos(a)*s);\n      vy[i] = (float)(Math.sin(a)*s);\n      life[i] = 1.0f;\n      spawned++;\n    }\n  }\n}\n\nvoid tick(Float delta){\n  if(!initialized) init();\n  float dt = (delta != null ? delta.floatValue() : 0.016f);\n  Object trig = (globals != null ? globals.get("celebrate_trigger") : null);\n  if(Boolean.TRUE.equals(trig)){\n    spawnFireworks(uiWidth/2.0, uiHeight/2.0);\n    try { globals.put("celebrate_trigger", Boolean.FALSE); } catch(Throwable ignore){}\n  }\n  for(int i=0;i<N;i++){\n    if(life[i] > 0f){\n      px[i] += vx[i]*dt;\n      py[i] += vy[i]*dt;\n      vy[i] += 140f*dt; // gravity\n      life[i] -= 0.9f*dt;\n      if(life[i] < 0f) life[i] = 0f;\n    }\n  }\n}\n\nvoid draw(Graphics2D g2d){\n  if(!initialized) init();\n  g2d.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);\n  g2d.setColor(new java.awt.Color(10, 15, 25));\n  g2d.fillRect(0,0,(uiWidth as int),(uiHeight as int));\n  g2d.setColor(new java.awt.Color(20, 30, 45));\n  g2d.fillRect(0,(int)((uiHeight as int)*0.85), (uiWidth as int), (int)((uiHeight as int)*0.15));\n  for(int i=0;i<N;i++){\n    if(life[i] > 0f){\n      int a = Math.max(0, Math.min(255, (int)(life[i]*255)));\n      int r = 255; int g = 200 - (int)(80*(1.0f-life[i])); int b = 80;\n      g2d.setColor(new java.awt.Color(r, Math.max(0,g), Math.max(0,b), a));\n      int d = Math.max(2, (int)(2 + 4*life[i]));\n      g2d.fillOval((int)(px[i]-d/2f), (int)(py[i]-d/2f), d, d);\n    }\n  }\n  g2d.setColor(new java.awt.Color(240,240,255,180));\n  g2d.drawString("Press 'Celebrate' to trigger fireworks", 12, 20);\n}\n\nvoid destroy(){}\nvoid mouseDown(ButtonType button){}\nvoid mouseUp(ButtonType button){}\nvoid scroll(int amount){}\nvoid keyDown(KeyEvent e){}\nvoid keyUp(KeyEvent e){}"
+20: getid @4 "min-height"
+21: goto @20
+22: set -1.0
+23: getid @4 "max-height"
+24: goto @23
+25: set -1.0
+26: getid @4 "min-width"
+27: goto @26
+28: set -1.0
+29: getid @4 "max-width"
+30: goto @29
+31: set -1.0
+32: getid @4 "title"
+33: goto @32
+34: set "Fireworks Demo"
+35: getid @4 "x"
+36: goto @35
+37: set 0.0
+38: getid @4 "y"
+39: goto @38
+40: set 0.0
+41: getid @1 "onClick"
+42: getid @0 "data"
+43: connect @41 @42
+44: getid @4 "ui"
+45: getid @1 "parent"
+46: connect @44 @45
+47: getid @1 "parent_"
+48: getid @2 "parent"
+49: connect @47 @48
+50: getid @3 "output"
+51: getid @2 "script"
+52: connect @50 @51
+**************************
+PATCH-ONLY EXAMPLES
+These scenarios demonstrate changing existing values and code purely via replacements, without assigning new values directly.
+**************************
+Current Graph:
+Auto Comfy U I Workflow Node (ID: 1082720857)
+Title: "upscale.json"
+Inputs include: 13.(UpscaleModelLoader): model_name (value: "GreatUpscale.pth")
+
+Instructions: Rename the upscale model from GreatUpscale.pth to GreatUpscaleV3.pth.
+0: getid 1082720857 "13.(UpscaleModelLoader): model_name"
+1: goto @0
+2: patch "GreatUpscale.pth" "GreatUpscaleV3.pth"
+3: get
+**************************
+Current Graph:
+Ui Canvas Node (ID: 55001001)
+Script contains: "String url=\"https://api.example.com/v1/users\";"
+
+Instructions: Switch the API from v1 to v2 and point to the new users endpoint.
+0: getid 55001001 "script"
+1: goto @0
+2: patch "https://api.example.com/v1/users" "https://api.example.com/v2/users"
+3: get
+**************************
+Current Graph:
+Ui Canvas Node (ID: 55001002)
+Script contains variable name occurrences of weatherText used for UI display
+
+Instructions: Migrate the display variable from weatherText to statusText across the script.
+0: getid 55001002 "script"
+1: goto @0
+2: patch "weatherText" "statusText"
+3: get
+**************************
+Current Graph:
+Shader Compile Node (ID: 77889911)
+Vertex Shader contains: "uniform float u_time;"
+Fragment Shader contains multiple uses of u_time
+
+Instructions: Adopt camelCase naming by changing u_time to uTime in both shaders.
+0: getid 77889911 "vertexShaderSource"
+1: goto @0
+2: patch "u_time" "uTime"
+3: get
+4: getid 77889911 "fragmentShaderSource"
+5: goto @4
+6: patch "u_time" "uTime"
+7: get
+**************************
+Current Graph:
+Http Return Node (ID: 99000123)
+Path: "/style.css"
+Mime: "text/css"
+Body contains CSS variable: "--accent:#FF3A8E;"
+
+Instructions: Update brand color to a teal accent.
+0: getid 99000123 "input"
+1: goto @0
+2: patch "--accent:#FF3A8E;" "--accent:#00E7A7;"
+3: get
+**************************
+Current Graph:
+Http Return Node (ID: 99000124)
+Path: "/app.js"
+Body includes: "const API=\"/v1\";"
+
+Instructions: Move client route prefix to v2.
+0: getid 99000124 "input"
+1: goto @0
+2: patch "\"/v1\"" "\"/v2\""
+3: get
+**************************
+Current Graph:
+Ui Canvas Node (ID: 55001003)
+Script includes a debug line: g2d.drawString("Press R to refresh now", 12, uiHeight-12);
+
+Instructions: Temporarily disable the hint by commenting the line.
+0: getid 55001003 "script"
+1: goto @0
+2: patch "g2d.drawString(\"Press R to refresh now\", 12, uiHeight-12);" "// g2d.drawString(\"Press R to refresh now\", 12, uiHeight-12);"
+3: get
+**************************
+Current Graph:
+Ui Canvas Node (ID: 55001004)
+Script contains lifecycle method header "void init(){"
+
+Instructions: Add a startup note immediately after the init brace.
+0: getid 55001004 "script"
+1: goto @0
+2: patch "void init(){" "void init(){\n  // startup initialized"
+3: get
+**************************
+Current Graph:
+Text Node (ID: 61001001)
+Label: "app_config_json"
+Input contains: {"name":"demo","version":"1.0.0","env":"dev"}
+
+Instructions: Bump the version from 1.0.0 to 1.1.0.
+0: getid 61001001 "input"
+1: goto @0
+2: patch "\"version\":\"1.0.0\"" "\"version\":\"1.1.0\""
+3: get
+**************************
+Current Graph:
+Text Node (ID: 61001002)
+Label: "travel_plan"
+Input contains: "Plan a trip to [Paris|Tokyo|New_York] in [spring|summer|autumn|winter]."
+
+Instructions: Add Berlin to the destination list.
+0: getid 61001002 "input"
+1: goto @0
+2: patch "New_York]" "New_York|Berlin]"
+3: get
+**************************
+Current Graph:
+Text Node (ID: 61001003)
+Label: "license_header"
+Input begins with: "// Copyright 2024"
+
+Instructions: Update the year to 2025.
+0: getid 61001003 "input"
+1: goto @0
+2: patch "Copyright 2024" "Copyright 2025"
+3: get
+**************************
+Current Graph:
+Text Node (ID: 61001004)
+Label: "sql_migration"
+Input contains references to table "users"
+
+Instructions: Rename table references from users to app_users.
+0: getid 61001004 "input"
+1: goto @0
+2: patch " users " " app_users "
+3: get
+**************************
+Current Graph:
+Buffered Image To Favicon Node (ID: 88001234)
+Sizes: "16,32,48"
+
+Instructions: Expand favicon sizes to include 64 and 128.
+0: getid 88001234 "sizes"
+1: goto @0
+2: patch "16,32,48" "16,32,64,128"
+3: get
+**************************
+Current Graph:
+Auto Comfy U I Workflow Node (ID: 1082720857)
+Title: "upscale.json"
+Inputs include: 9.(SaveImage): filename_prefix (value: "output_")
+
+Instructions: Prefix saved files with site_output_.
+0: getid 1082720857 "9.(SaveImage): filename_prefix"
+1: goto @0
+2: patch "output_" "site_output_"
+3: get
+**************************
+Current Graph:
+Read File Node (ID: 73004567)
+filePath: "F:/assets/splash.png"
+
+Instructions: Use the WebP version of the splash image.
+0: getid 73004567 "filePath"
+1: goto @0
+2: patch ".png" ".webp"
+3: get
+**************************
+Current Graph:
+Http Return Node (ID: 99000125)
+Path: "/"
+HTML contains: <title>Example Website</title>
+
+Instructions: Refresh the page title branding.
+0: getid 99000125 "input"
+1: goto @0
+2: patch "<title>Example Website</title>" "<title>Example Site Pro</title>"
+3: get
+**************************
+Current Graph:
+Http Return Node (ID: 99000126)
+Path: "/style.css"
+CSS includes selector: header h1{...}
+
+Instructions: Strengthen the heading size from 18px to 22px.
+0: getid 99000126 "input"
+1: goto @0
+2: patch "font-size:18px" "font-size:22px"
+3: get
+**************************
+Current Graph:
+Ui Canvas Node (ID: 55001005)
+Script contains: "int r=(int)(50+205*s); int g=(int)(50+205*(1.0-s)); int b=255-(int)(155*Math.abs(0.5-s)*2);"
+
+Instructions: Nudge the blue channel to be less intense.
+0: getid 55001005 "script"
+1: goto @0
+2: patch "int b=255-(int)(155*Math.abs(0.5-s)*2);" "int b=230-(int)(140*Math.abs(0.5-s)*2);"
+3: get
+**************************
+Current Graph:
+Shader Compile Node (ID: 77889912)
+Fragment shader samples: texture(uTexture, TexCoord)
+
+Instructions: Rename the sampler for consistency.
+0: getid 77889912 "fragmentShaderSource"
+1: goto @0
+2: patch "uTexture" "uSampler"
+3: get
+**************************
+Current Graph:
+String Replace Node (ID: 42004200)
+input: "https://en.wikipedia.org/wiki/{{topic}}"
+target: "{{topic}}"
+replacement: "Alan_Turing"
+
+Instructions: Point to the broader homepage instead of a specific topic.
+0: getid 42004200 "input"
+1: goto @0
+2: patch "https://en.wikipedia.org/wiki/{{topic}}" "https://wikipedia.org/"
+3: get
+**************************
+Current Graph:
+Ui Button Node (ID: 12345001)
+text: "save"
+
+Instructions: Rename the button to "save image".
+0: getid 12345001 "text"
+1: goto @0
+2: patch "save" "save image"
+3: get
+**************************
+Current Graph:
+Ui Window Node (ID: 32100077)
+title: "Fireworks Demo"
+
+Instructions: Change the window title to "Fireworks".
+0: getid 32100077 "title"
+1: goto @0
+2: patch "Fireworks Demo" "Fireworks"
+3: get
+**************************
+Current Graph:
+Ui Image Node (ID: 65432100)
+width: represented as "512.0" in the terminal value
+
+Instructions: Adjust the image width value string to 640.0.
+0: getid 65432100 "width"
+1: goto @0
+2: patch "512.0" "640.0"
+3: get
+**************************
+Current Graph:
+Text Node (ID: 61001005)
+Label: "readme"
+Input contains a section heading: "## Getting Started"
+
+Instructions: Elevate the section heading to top level.
+0: getid 61001005 "input"
+1: goto @0
+2: patch "## Getting Started" "# Getting Started"
+3: get
+**************************
+Current Graph:
+Global Node (ID: 77710001)
+key: "celebrate_trigger"
+
+Instructions: Add a suffix to the key to avoid collisions.
+0: getid 77710001 "key"
+1: goto @0
+2: patch "celebrate_trigger" "celebrate_trigger_v2"
+3: get
+**************************
+Current Graph:
+(empty)
+
+Instructions: Use `StringReplaceNode` to replace a handlebars token in a Wikipedia URL, then display the result.
+0: create StringReplaceNode
+1: create AlertNode
+2: getid @0 "input"
+3: goto @2
+4: set "https://en.wikipedia.org/wiki/{{topic}}"
+5: getid @0 "target"
+6: goto @5
+7: set "{{topic}}"
+8: getid @0 "replacement"
+9: goto @8
+10: set "Alan_Turing"
+11: getid @0 "output"
+12: getid @1 "message"
+13: connect @11 @12
+**************************
+Current Graph:
+(empty)
+
+Instructions: Use `TextNode` with wildcard pattern `[option 1|option 2|option 3]` and display the processed-output using `AlertNode`.
+0: create TextNode
+1: create AlertNode
+2: getid @0 "input"
+3: goto @2
+4: set "Plan a trip to [Paris|Tokyo|New_York] in [spring|summer|autumn|winter]."
+5: getid @0 "processed-output"
+6: getid @1 "message"
+7: connect @5 @6
+**************************
+Current Graph:
+(empty)
+
+Instructions: Generate a random image prompt with weighted and nested wildcards and display it.
+0: create TextNode
+1: create AlertNode
+2: getid @0 "input"
+3: goto @2
+4: set "A [photo:3|watercolor painting:1] of a [[red|blue] sports car|[golden|black] cat|lighthouse] at [sunset:2|night:1][, cinematic lighting|]"
+5: getid @0 "processed-output"
+6: getid @1 "message"
+7: connect @5 @6
+**************************
+Current Graph:
+(empty)
+
+Instructions: GPU illustrated sprites, 2D animated cherry blossom petals, clock or character art. Bake a curved shape and batch moving copies in one UiCanvas.
+win = create UiWindow
+canvas = create UiCanvas
+connect @win "ui" @canvas "parent"
+set @canvas "width" 640
+set @canvas "height" 480
+# canvas_example: petals
+set @canvas "script" "@Field Texture petal\nvoid setup(Gpu gpu){\n    gpu.clearColor=[0.19,0.12,0.27]\n    petal=gpu.art(96,112){ g ->\n        def p=new java.awt.geom.Path2D.Double()\n        p.moveTo(48,108)\n        p.curveTo(2,80,0,4,36,6)\n        p.lineTo(48,20)\n        p.lineTo(60,6)\n        p.curveTo(96,4,94,80,48,108)\n        g.paint=new GradientPaint(0f,6f,Color.WHITE,0f,108f,Color.PINK)\n        g.fill(p)\n    }\n}\nvoid render(Gpu gpu){\n    double t=gpu.time\n    def rows=[]\n    80.times { i ->\n        double a=i*2.4d+t\n        double y=(i*73+t*(40+i%27))%(gpu.height+64)-32\n        double x=(i*137)%gpu.width+32*Math.sin(a)\n        double size=16+i%19\n        rows<<[x,y,size*(0.2d+0.6d*Math.abs(Math.cos(a))),size,a,0.88]\n    }\n    gpu.sprites(petal,rows)\n}"
+# Check exception_log and inspect two ui_snapshot screenshots while running.
+**************************
+Current Graph:
+(empty)
+
+Instructions: GPU lit studio, stylized look with gpu.lit flat built-in lighting (only when the user asks for a stylized, flat or non-physical look).
+win = create UiWindow
+canvas = create UiCanvas
+connect @win "ui" @canvas "parent"
+set @canvas "width" 640
+set @canvas "height" 480
+# canvas_example: studio
+set @canvas "script" "void setup(Gpu gpu){ gpu.resolutionScale=1.5d; gpu.clearColor=[0.22,0.17,0.34] }\nvoid render(Gpu gpu){\n    def view=Mat4.lookAt(0,1.4,4,0,0,0,0,1,0)\n    def root=Mat4.identity().rotateY(0.65d*Math.sin(gpu.time))\n    gpu.lit(gpu.plane(),view,Mat4.translation(0,-0.72,0).scale(60),[0.36,0.32,0.56])\n    // Nested flat discs approximate a soft contact shadow.\n    for(int i=0;i<8;i++){\n        double d=1.72d-i*0.13d, v=0.34d-i*0.026d\n        gpu.lit(gpu.sphere(),view,Mat4.translation(0.1,-0.719+i*0.001,0).scale(d,0.005,d),[v,v*0.88d,v*1.55d])\n    }\n    gpu.lit(gpu.sphere(48),view,root.scale(1.45),Color.PINK)\n    gpu.lit(gpu.sphere(),view,root.translate(0,-0.06,0.69).scale(0.38,0.28,0.18),[1,0.93,0.82])\n    gpu.lit(gpu.sphere(),view,root.translate(0,0,0.78).scale(0.13,0.09,0.08),[0.23,0.09,0.18])\n    for(int side : [-1,1]){\n        gpu.lit(gpu.sphere(),view,root.translate(side*0.49d,0.55,0).scale(0.55),Color.PINK)\n        gpu.lit(gpu.sphere(),view,root.translate(side*0.49d,0.55,0.18).scale(0.33,0.33,0.22),[0.94,0.37,0.53])\n        gpu.lit(gpu.sphere(),view,root.translate(side*0.39d,-0.04,0.60).scale(0.19,0.10,0.08),[1,0.36,0.49])\n        gpu.lit(gpu.sphere(),view,root.translate(side*0.25d,0.11,0.67).scale(0.14),[0.18,0.1,0.2])\n    }\n}"
+# Check exception_log and inspect two ui_snapshot screenshots while running.
+**************************
+Current Graph:
+(empty)
+
+Instructions: GPU PBR physically based 3D scene with tessellation for height map displacement and surface relief, the preferred approach for 3D (scene, game, model, rotating cube or sphere, lighting, shadows, render): realistic metallic-roughness materials (metal, car paint clearcoat, glass, velvet sheen), sun with soft shadows, sky environment reflections, point light, emissive glow and bloom, ambient occlusion, anti-aliasing, fog, depth of field and color grading on a UiCanvas with gpu.pbr().
+win = create UiWindow
+set @win "title" "PBR Showroom"
+canvas = create UiCanvas
+connect @win "ui" @canvas "parent"
+set @canvas "width" 800
+set @canvas "height" 520
+# canvas_example: pbr
+set @canvas "script" "// Physically based 3D with gpu.pbr(): metallic-roughness materials, a sun with soft shadows,\n// sky lighting and reflections, a warm point light, see-through glass, a glowing emissive bar,\n// clearcoat car paint and sheen velvet. Ambient occlusion, contact shadows and MSAA are on by\n// default; light ground fog and a vignette add depth.\n// Models: load once in setup with gpu.model(Res.file('res/models/thing.glb').path) and draw them\n// inside pbr.render with pbr.draw(model, model.fitOnGround(1.5)); they keep their glTF materials.\n// Real reflections: pbr.environment(Res.file('res/hdri/studio.hdr').path) for an .hdr panorama.\n@Field Pbr pbr\n@Field Light sun\n@Field def spheres = []\n@Field Material floor, hero, neon, panel\n\nvoid setup(Gpu gpu){\n    pbr = gpu.pbr()\n    pbr.environment(\"sky\")\n    sun = pbr.sun()\n    sun.angles(215, 38)\n    pbr.pointLight([1.6, 0.5, 1.6], [1.0, 0.55, 0.25], 2.5)\n    pbr.fog = 0.012                // haze per meter; fogHeight makes it hug the ground\n    pbr.fogHeight = 3\n    pbr.vignette = 0.25\n    floor = gpu.material(color: [0.42, 0.44, 0.47], roughness: 0.85)\n    hero = gpu.material(color: [1.0, 0.78, 0.34], metallic: 1, roughness: 0.22)\n    neon = gpu.material(color: Color.BLACK, emissive: [0.2, 0.7, 1.0], emissiveStrength: 4, castShadows: false)\n    // Prefer tessellation for relief. Replace this generated height map with a displacement texture when available.\n    def flutes = gpu.art(128, 32) { g ->\n        g.paint = new GradientPaint(0f, 0f, Color.BLACK, 16f, 0f, Color.WHITE, true)\n        g.fillRect(0, 0, 128, 32)\n    }\n    panel = gpu.material(color: [0.68, 0.49, 0.24], metallic: 1, roughness: 0.34,\n                         heightTexture: flutes, tessellation: 16, heightScale: 0.025)\n    spheres = [\n        gpu.material(color: [0.95, 0.95, 0.97], metallic: 1, roughness: 0.04),                // chrome\n        gpu.material(color: [0.70, 0.03, 0.05], roughness: 0.45, clearcoat: 1),               // car paint\n        gpu.material(color: [0.75, 0.90, 1.00], roughness: 0.05, opacity: 0.3),               // glass\n        gpu.material(color: [0.10, 0.03, 0.22], roughness: 0.9, sheen: [0.75, 0.55, 1.0]),    // velvet\n        gpu.material(color: [0.95, 0.64, 0.54], metallic: 1, roughness: 0.45)                 // brushed copper\n    ]\n}\n\nvoid render(Gpu gpu){\n    double yaw = gpu.time * 0.2\n    pbr.lookAt(6 * Math.sin(yaw), 2.4, 6 * Math.cos(yaw), 0, 0.6, 0)\n    pbr.render {\n        pbr.draw(gpu.plane(), Mat4.scaling(400, 1, 400), floor)\n        pbr.draw(gpu.cube(), Mat4.translation(0, 0.25, -0.6).scale(1.6, 0.5, 1.6), [color: [0.9, 0.9, 0.88], roughness: 0.6])\n        // The quad faces +Z. Displacement in object units adds raised ribs to the pedestal.\n        pbr.draw(gpu.quad(), Mat4.translation(0, 0.25, 0.201).scale(1.5, 0.4, 1), panel)\n        pbr.draw(gpu.cube(), Mat4.translation(0, 1.05, -0.6).rotateY(gpu.time * 0.6).rotateX(0.6).rotateZ(0.6).scale(0.8), hero)\n        pbr.draw(gpu.cube(), Mat4.translation(0, 0.04, -2.2).scale(4, 0.08, 0.08), neon)\n        spheres.eachWithIndex { material, i ->\n            pbr.draw(gpu.sphere(64), Mat4.translation(-2.4 + i * 1.2, 0.4, 1.4).scale(0.8), material)\n        }\n    }\n}"
+# Test: run_graph with keep_running, ui_snapshot with screenshot=true (metal spheres reflect the sky, shadows fall on the floor), and check @canvas "exception_log". If something looks wrong set pbr.debug = "normal", "albedo", "roughness", "shadow" or "ao" and snapshot again.
+**************************
+Current Graph:
+(empty)
+
+Instructions: my own hand-written GLSL lighting shader on a spinning mesh (only when the user asks for a custom lighting shader. Real-time GPU: one UiCanvas whose script defines setup(Gpu gpu) and render(Gpu gpu), a mesh shader, Mat4 camera and depth test; do not loop ShaderApply nodes for animation)
+win = create UiWindow
+set @win "title" "Rotating Cube"
+canvas = create UiCanvas
+connect @win "ui" @canvas "parent"
+set @canvas "width" 512
+set @canvas "height" 512
+# canvas_example: cube
+set @canvas "script" "import groovy.transform.Field\n@Field Shader lit\n\nvoid setup(Gpu gpu){\n  gpu.clearColor = [0.08, 0.09, 0.12]\n  lit = gpu.shader('''\nlayout(location = 0) in vec3 position;\nlayout(location = 1) in vec3 normal;\nuniform mat4 uMvp;\nuniform mat4 uModel;\nout vec3 vNormal;\nvoid main(){\n  vNormal = mat3(uModel) * normal;\n  gl_Position = uMvp * vec4(position, 1.0);\n}''', '''\nin vec3 vNormal;\nout vec4 fragColor;\nuniform vec3 uColor;\nvoid main(){\n  float light = max(dot(normalize(vNormal), normalize(vec3(0.4, 0.8, 0.6))), 0.0);\n  fragColor = vec4(uColor * (0.25 + 0.75 * light), 1.0);\n}''')\n}\n\nvoid render(Gpu gpu){\n  gpu.depthTest(true)\n  gpu.cull(true)\n  Mat4 model = Mat4.identity().rotateY(gpu.time).rotateX(gpu.time * 0.6)\n  Mat4 view = Mat4.lookAt(0, 0, 3, 0, 0, 0, 0, 1, 0)\n  lit.set(\"uMvp\", gpu.perspective(45, 0.1, 100) * view * model)\n  lit.set(\"uModel\", model)\n  lit.set(\"uColor\", 0.2, 0.45, 1.0)\n  gpu.draw(lit, gpu.cube())\n}"
+# Test: run_graph with keep_running, ui_snapshot with screenshot=true to see the cube, and get_terminal_value on @canvas "exception_log" (empty when the script and shaders compiled).
+**************************
+Current Graph:
+(empty)
+
+Instructions: Make a small arcade game: steer a ship with the arrow keys, dodge falling meteors, show the score, Space restarts (real-time game on a GPU canvas: UiCanvas tick for game logic, render(Gpu) with a shader background and instanced sprites, keysDown input, Graphics2D HUD in draw)
+win = create UiWindow
+set @win "title" "Meteor Dodge"
+canvas = create UiCanvas
+connect @win "ui" @canvas "parent"
+set @canvas "width" 480
+set @canvas "height" 640
+# canvas_example: meteors
+set @canvas "script" "import groovy.transform.Field\n@Field Shader sky, sprite\n@Field Instances bodies\n@Field float px = 0, py = 0\n@Field java.util.List<float[]> rocks = []\n@Field float spawn = 0, score = 0\n@Field boolean over = false\n@Field Random rnd = new Random()\n\nvoid setup(Gpu gpu){\n  sky = gpu.shader('''\nin vec2 uv;\nout vec4 fragColor;\nuniform float uTime;\nfloat hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }\nvoid main(){\n  vec2 cell = floor((gl_FragCoord.xy + vec2(0.0, uTime * 60.0)) / 3.0);\n  float star = step(0.996, hash(cell));\n  fragColor = vec4(mix(vec3(0.01, 0.02, 0.06), vec3(0.06, 0.02, 0.1), uv.y) + star, 1.0);\n}''')\n  sprite = gpu.shader('''\nlayout(location = 0) in vec3 position;\nlayout(location = 2) in vec2 uv;\nlayout(location = 3) in vec3 body;\nlayout(location = 4) in vec3 color;\nuniform mat4 uProj;\nout vec2 vUv;\nout vec3 vColor;\nvoid main(){\n  vUv = uv;\n  vColor = color;\n  gl_Position = uProj * vec4(body.xy + position.xy * body.z * 2.0, 0.0, 1.0);\n}''', '''\nin vec2 vUv;\nin vec3 vColor;\nout vec4 fragColor;\nvoid main(){\n  float d = length(vUv - 0.5) * 2.0;\n  if (d > 1.0) discard;\n  fragColor = vec4(vColor * (1.3 - 0.7 * d), 1.0);\n}''')\n  bodies = gpu.instances(\"body:3 color:3\", [])\n  px = uiWidth / 2f\n  py = uiHeight - 40f\n}\n\nvoid tick(Float delta){\n  if (over) {\n    if (keysDown.contains(KeyEvent.VK_SPACE)) { rocks.clear(); score = 0; over = false }\n    return\n  }\n  float speed = 260f * delta\n  if (keysDown.contains(KeyEvent.VK_LEFT)) px -= speed\n  if (keysDown.contains(KeyEvent.VK_RIGHT)) px += speed\n  px = Math.max(12f, Math.min((float) uiWidth - 12f, px))\n  spawn -= delta\n  if (spawn <= 0) {\n    spawn = Math.max(0.12f, 0.6f - score / 120f)\n    rocks << ([rnd.nextFloat() * uiWidth, -20f, 8f + rnd.nextFloat() * 14f, 90f + rnd.nextFloat() * 120f + score * 2f] as float[])\n  }\n  for (float[] r : rocks) r[1] += r[3] * delta\n  rocks.removeAll { it[1] > uiHeight + 30 }\n  for (float[] r : rocks) if (Math.hypot(r[0] - px, r[1] - py) < r[2] + 10) over = true\n  score += delta\n}\n\nvoid render(Gpu gpu){\n  gpu.draw(sky)\n  def data = [px, py, 12f, 0.3f, 0.9f, 1f]\n  for (float[] r : rocks) data.addAll([r[0], r[1], r[2], 0.75f, 0.45f, 0.3f])\n  bodies.update(data)\n  sprite.set(\"uProj\", Mat4.ortho(0, gpu.width / gpu.resolutionScale, gpu.height / gpu.resolutionScale, 0, -1, 1))\n  gpu.draw(sprite, gpu.quad(), bodies)\n}\n\nvoid draw(Graphics2D g){\n  g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)\n  g.setColor(Color.WHITE)\n  g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16))\n  g.drawString(\"Score \" + (int) score, 12, 24)\n  if (over) g.drawString(\"Game over - press Space\", (int) (uiWidth / 2 - 95), (int) (uiHeight / 2))\n}"
+# Test: run_graph with keep_running, ui_playtest with the canvas ref and steps [{"keys":["left"],"ms":400},{"keys":[],"ms":200},{"keys":["right"],"ms":400}], compare the frames, and check @canvas "exception_log".
+**************************
+Current Graph:
+(empty)
+
+Instructions: Build an interactive Game of Life simulation the user can paint living cells into with the mouse (real-time GPU simulation in a UiCanvas: a ping-pong pair of float render targets advanced by gpu.step every frame, uMouse for painting, a display shader with fading trails)
+win = create UiWindow
+set @win "title" "Game of Life"
+canvas = create UiCanvas
+connect @win "ui" @canvas "parent"
+set @canvas "width" 640
+set @canvas "height" 480
+# canvas_example: life
+set @canvas "script" "import groovy.transform.Field\n@Field Shader step, show, paint\n@Field PingPong sim\n@Field int cell = 4\n\nvoid setup(Gpu gpu){\n  sim = gpu.pingPong((int) (gpu.width / cell), (int) (gpu.height / cell))\n  float[] seed = new float[sim.width * sim.height * 4]\n  Random rnd = new Random()\n  for (int i = 0; i < sim.width * sim.height; i++) { seed[i * 4] = rnd.nextFloat() < 0.25f ? 1f : 0f; seed[i * 4 + 3] = 1f }\n  sim.read.texture.update(seed)\n  step = gpu.shader('''\nin vec2 uv;\nout vec4 fragColor;\nuniform sampler2D uState;\nuniform vec4 uMouse;\nuniform vec2 uResolution;\nuniform vec2 uScreen;\nvoid main(){\n  vec2 px = 1.0 / uResolution;\n  float n = 0.0;\n  for (int y = -1; y <= 1; y++)\n    for (int x = -1; x <= 1; x++)\n      if (x != 0 || y != 0) n += step(0.5, texture(uState, fract(uv + vec2(x, y) * px)).r);\n  vec4 me = texture(uState, uv);\n  float alive = (n == 3.0 || (me.r > 0.5 && n == 2.0)) ? 1.0 : 0.0;\n  vec2 mouse = uMouse.xy / uScreen;\n  if (uMouse.z > 0.5 && distance(uv * uResolution, mouse * uResolution) < 3.0) alive = 1.0;\n  float trail = max(alive, me.g * 0.95);\n  fragColor = vec4(alive, trail, 0.0, 1.0);\n}''')\n  show = gpu.shader('''\nin vec2 uv;\nout vec4 fragColor;\nuniform sampler2D uState;\nvoid main(){\n  vec4 s = texture(uState, uv);\n  vec3 trail = vec3(0.1, 0.3, 0.8) * s.g;\n  fragColor = vec4(mix(trail, vec3(0.9, 1.0, 0.6), s.r), 1.0);\n}''')\n}\n\nvoid render(Gpu gpu){\n  step.set(\"uScreen\", gpu.width, gpu.height)\n  gpu.step(step, sim, \"uState\")\n  show.set(\"uState\", sim.read)\n  gpu.draw(show)\n}"
+# Test: run_graph with keep_running, ui_snapshot with screenshot=true twice to see it evolve, ui_drag across the canvas to paint, and check @canvas "exception_log".
+**************************
+Current Graph:
+(empty)
+
+Instructions: Build a reusable vignette filter module: Image in, filtered Image out, with a Number strength input (feed-forward image filter or effect in a module or processing pipeline: use the ShaderCompile + ShaderInputs + ShaderApply shader nodes, not a UiCanvas)
+image = createinput Image image
+strength = createinput Number strength
+set @strength "value" 0.6
+result = createoutput Image image
+vert = create Text
+set @vert "input" "#version 400 core\nlayout (location = 0) in vec2 aPos;\nlayout (location = 1) in vec2 aTexCoord;\nout vec2 TexCoord;\nvoid main(){ TexCoord = aTexCoord; gl_Position = vec4(aPos, 0.0, 1.0); }"
+frag = create Text
+set @frag "input" "#version 400 core\nin vec2 TexCoord;\nout vec4 FragColor;\nuniform sampler2D inputTexture;\nuniform float uStrength;\nvoid main(){\n  vec4 c = texture(inputTexture, TexCoord);\n  float d = distance(TexCoord, vec2(0.5));\n  float v = 1.0 - smoothstep(0.3, 0.75, d) * uStrength;\n  FragColor = vec4(c.rgb * v, c.a);\n}"
+compile = create ShaderCompile
+connect @vert "output" @compile "vertexShaderSource"
+connect @frag "output" @compile "fragmentShaderSource"
+param = create ShaderInputs
+set @param "paramName" "uStrength"
+set @param "paramType" "float"
+connect @strength "output" @param "floatValue"
+apply = create ShaderApply
+connect @image "output" @apply "inputImage"
+connect @compile "program" @apply "shaderProgram"
+connect @param "parameters" @apply "parameters"
+connect @apply "outputImage" @result "value"
+# Test: run_graph with an image for "image", then look at the module output with get_terminal_value. Check @compile "error" if the output is empty.
+**************************
+Current Graph:
+(empty)
+
+Instructions: Use `IfNode` to choose between two messages and display the result.
+0: create IfNode
+1: create TextNode
+2: create TextNode
+3: create AlertNode
+4: getid @1 "input"
+5: goto @4
+6: set "The condition is TRUE."
+7: getid @2 "input"
+8: goto @7
+9: set "The condition is FALSE."
+10: getid @1 "output"
+11: getid @0 "trueValue"
+12: connect @10 @11
+13: getid @2 "output"
+14: getid @0 "falseValue"
+15: connect @13 @14
+16: getid @0 "condition"
+17: goto @16
+18: set true
+19: getid @0 "output"
+20: getid @3 "message"
+21: connect @19 @20
+**************************
+Current Graph:
+(empty)
+
+Instructions: Use `GlobalNode` to store a variable (username) and read it back, then display via `AlertNode`.
+0: create TextNode
+1: create TextNode
+2: create GlobalNode
+3: create GlobalNode
+4: create AlertNode
+5: getid @0 "input"
+6: goto @5
+7: set "user_name"
+8: getid @1 "input"
+9: goto @8
+10: set "Ada Lovelace"
+11: getid @0 "output"
+12: getid @2 "key"
+13: connect @11 @12
+14: getid @1 "output"
+15: getid @2 "data"
+16: connect @14 @15
+17: getid @0 "output"
+18: getid @3 "key"
+19: connect @17 @18
+20: getid @3 "value"
+21: getid @4 "message"
+22: connect @20 @21
+**************************
+Note: The `AlertNode` is the best way to display text, images, videos, or audio to the user. It will automatically choose the best display method, so prefer it as the default when information must be shown to the user.
+Current Graph:
+(empty)
+
+Instructions: Read a file using `ReadFileNode` and display it with `AlertNode`.
+0: create ReadFileNode
+1: create AlertNode
+2: getid @0 "filePath"
+3: goto @2
+4: set "F:/path/to/your/file.png"
+5: getid @0 "output"
+6: getid @1 "message"
+7: connect @5 @6
+**************************
+Current Graph:
+Module Input Node (ID: 1261568347)
+Label: "image"
+Inputs: enabled, sync, value
+Outputs: enabled_, _sync, error, output
+***
+Auto Comfy U I Workflow Node (ID: 1082720857)
+Title: "upscale.json"
+Inputs: enabled, sync, 9.(SaveImage): filename_prefix, 13.(UpscaleModelLoader): model_name, 15.(LoadImage): image, 15.(LoadImage): upload
+Outputs: enabled_, _sync, error, images, image-0
+***
+Module Output Node (ID: -1638137493)
+Label: "upscaled image"
+Inputs: enabled, sync, value
+Outputs: enabled_, _sync, error
+
+Instructions: Set the model name of the upscale node to GreatUpscale.pth.
+0: getid 1082720857 "13.(UpscaleModelLoader): model_name"
+1: goto @0
+2: set "GreatUpscale.pth"
+**************************
+Current Graph:
+Module Input Node (ID: 723393938)
+Label: "number 1"
+Inputs: enabled (Boolean, required) - quick value: true, sync (Object, optional), value (Number, optional) - quick value: 0.0
+Outputs: enabled_ (Boolean, required), _sync (Object, optional), error (Object, optional), output (Number, required)
+***
+Module Input Node (ID: 1306205589)
+Label: "number 2"
+Inputs: enabled (Boolean, required) - quick value: true, sync (Object, optional), value (Number, optional) - quick value: 0.0
+Outputs: enabled_ (Boolean, required), _sync (Object, optional), error (Object, optional), output (Number, required)
+***
+Module Output Node (ID: 1607343512)
+Label: "result"
+Inputs: enabled (Boolean, required) - quick value: true, sync (Object, optional), value (Number, optional) - quick value: 0.0
+Outputs: enabled_ (Boolean, required), _sync (Object, optional), error (Object, optional)
+
+Instructions: Add the two numbers together and return the result.
+0: create AdditionNode
+1: getid @0 "a"
+2: getid @0 "b"
+3: getid @0 "output"
+4: getid 723393938 "output"
+5: getid 1306205589 "output"
+6: getid 1607343512 "value"
+7: connect @4 @1
+8: connect @5 @2
+9: connect @3 @6
+**************************
+Current Graph:
+Addition Node (ID: 424242424)
+Label: "add two numbers"
+Inputs: a, b
+Outputs: output
+
+Instructions: Delete the addition node.
+0: select node byid 424242424
+1: delete selected
+**************************
+Current Graph:
+(empty)
+
+Instructions: Help me get started making an AI chatbot.
+0: create OllamaChat
+1: getid @0 model
+2: goto @1
+3: set "llama3.2"
+4: getid @0 message
+5: goto @4
+6: set "Hello there!"
+7: getid @0 system
+8: goto @7
+9: set "You are an AI assitant"
+10: getid @0 maxTokens
+12: goto @10
+11: set 200
+**************************
+Current Graph:
+(empty)
+
+Instructions: Create a UiCanvasNode example that demonstrates PROPER mouse handling. Use getWorldMouse() and offset by uiDisplay.bounds.position to convert to local UI coordinates. Left-click sets start/end points to draw line segments; right-click cancels the current segment.
+0: create UiWindowNode
+1: create UiCanvasNode
+2: create TextNode
+3: getid @0 "ui"
+4: getid @1 "parent"
+5: connect @3 @4
+6: getid @1 "width"
+7: goto @6
+8: set 600
+9: getid @1 "height"
+10: goto @9
+11: set 400
+12: getid @2 "input"
+13: goto @12
+14: set "import groovy.transform.Field\n@Field float mx=0f,my=0f;\n@Field boolean hasStart=false;\n@Field float sx=0f,sy=0f;\n@Field java.util.List<java.awt.geom.Line2D.Float> segments=new java.util.ArrayList<>();\n\nvoid init(){ mx=uiWidth/2f; my=uiHeight/2f; }\n\nvoid tick(Float delta){\n  try{\n    def m=uiDisplay?.getCamera()?.getWorldMouse();\n    if(m!=null){ def p=uiDisplay?.bounds?.position; if(p!=null){ mx=(float)(m.x-p.x); my=(float)(m.y-p.y);} else { mx=(float)m.x; my=(float)m.y; } }\n  }catch(Throwable ignore){}\n  if(mx==0f&&my==0f){ mx=uiWidth/2f; my=uiHeight/2f; }\n}\n\nvoid draw(Graphics2D g2d){\n  g2d.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);\n  g2d.setColor(new java.awt.Color(28,32,36));\n  g2d.fillRect(0,0,uiWidth,uiHeight);\n\n  // Draw existing segments\n  g2d.setStroke(new java.awt.BasicStroke(3f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND));\n  g2d.setColor(new java.awt.Color(120,200,255));\n  for(int i=0;i<segments.size();i++){ g2d.draw(segments.get(i)); }\n\n  // Preview current segment from start to mouse\n  if(hasStart){\n    g2d.setStroke(new java.awt.BasicStroke(2f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND));\n    g2d.setColor(new java.awt.Color(255,220,120));\n    g2d.draw(new java.awt.geom.Line2D.Float(sx,sy,mx,my));\n    g2d.fillOval((int)(sx-4),(int)(sy-4),8,8);\n  }\n\n  // Mouse cursor marker\n  g2d.setStroke(new java.awt.BasicStroke(1.5f));\n  g2d.setColor(java.awt.Color.WHITE);\n  int r=4; g2d.drawOval((int)(mx-r),(int)(my-r),r*2,r*2);\n\n  // HUD text\n  g2d.setColor(new java.awt.Color(220,230,240));\n  String hint=hasStart?"Click to set end point. Right-click to cancel.":"Click to set start point.";\n  g2d.drawString(hint,10,20);\n  g2d.drawString("Segments: "+segments.size(),10,38);\n}\n\nvoid mouseDown(ButtonType button){\n  if(button==ButtonType.LEFT){\n    if(!hasStart){ sx=mx; sy=my; hasStart=true; }\n    else { segments.add(new java.awt.geom.Line2D.Float(sx,sy,mx,my)); hasStart=false; }\n  }\n  if(button==ButtonType.RIGHT){ hasStart=false; }\n}\n\nvoid mouseUp(ButtonType button){}\nvoid scroll(int amount){}\nvoid keyDown(KeyEvent e){}\nvoid keyUp(KeyEvent e){}\nvoid destroy(){}"
+15: getid @2 "output"
+16: getid @1 "script"
+17: connect @15 @16
+**************************
+Current Chatlog:
+(empty)
+
+Instructions: create an app that combines the canvas and shaders to create a radial distortion demo (interactive real-time effect: the lens shader runs inside a UiCanvas render(Gpu) and follows the mouse; a button loads the image and sliders set radius and strength through globals; no RepeatEvery or ShaderApply loop)
+win = create UiWindow
+set @win "title" "Radial Distortion"
+pick = create UiButton
+set @pick "text" "Choose image"
+connect @win "ui" @pick "parent"
+radius = create UiSlider
+set @radius "label" "Radius"
+set @radius "min" 0.05
+set @radius "max" 0.75
+set @radius "default" 0.35
+set @radius "width" 400
+connect @pick "parent_" @radius "parent"
+strength = create UiSlider
+set @strength "label" "Strength"
+set @strength "min" 0
+set @strength "max" 1
+set @strength "default" 0.6
+set @strength "width" 400
+connect @radius "parent_" @strength "parent"
+canvas = create UiCanvas
+set @canvas "width" 400
+set @canvas "height" 300
+connect @strength "parent_" @canvas "parent"
+# canvas_example: lens
+set @canvas "script" "import groovy.transform.Field\n@Field Shader lens\n@Field Texture photo\n@Field Object shownImage\n\nvoid setup(Gpu gpu){\n  lens = gpu.shader('''\nin vec2 uv;\nout vec4 fragColor;\nuniform sampler2D uImage;\nuniform bool uHasImage;\nuniform vec4 uMouse;\nuniform vec2 uResolution;\nuniform float uRadius;\nuniform float uStrength;\nvoid main(){\n  vec2 m = uMouse.xy / uResolution;\n  vec2 d = uv - m;\n  float r = length(d * vec2(uResolution.x / uResolution.y, 1.0));\n  float k = smoothstep(uRadius, 0.0, r);\n  vec2 p = m + d * (1.0 - uStrength * k * k);\n  vec3 checker = vec3(0.35 + 0.3 * step(0.0, sin(p.x * 60.0) * sin(p.y * 45.0)));\n  fragColor = vec4(uHasImage ? texture(uImage, p).rgb : checker, 1.0);\n}''')\n}\n\nvoid render(Gpu gpu){\n  def image = globals.get(\"input-image\")\n  if (image instanceof java.awt.image.BufferedImage && !image.is(shownImage)) {\n    photo = gpu.texture(image)\n    shownImage = image\n  }\n  lens.set(\"uHasImage\", photo != null)\n  if (photo != null) lens.set(\"uImage\", photo)\n  lens.set(\"uRadius\", (globals.get(\"lens-radius\") ?: 0.35) as float)\n  lens.set(\"uStrength\", (globals.get(\"lens-strength\") ?: 0.6) as float)\n  gpu.draw(lens)\n}"
+chooser = create ChooseFile
+set @chooser "fileTypes" "png,jpg,jpeg"
+connect @pick "onClick" @chooser "enabled"
+reader = create ReadFile
+connect @chooser "selectedFile" @reader "filePath"
+imageGlobal = create Global
+set @imageGlobal "key" "input-image"
+connect @reader "output" @imageGlobal "data"
+radiusGlobal = create Global
+set @radiusGlobal "key" "lens-radius"
+connect @radius "value" @radiusGlobal "data"
+strengthGlobal = create Global
+set @strengthGlobal "key" "lens-strength"
+connect @strength "value" @strengthGlobal "data"
+# Test: run_graph with keep_running, ui_snapshot with screenshot=true (a checkerboard shows until an image is chosen), ui_drag a slider and snapshot again, and check @canvas "exception_log".
+**************************
+Current Graph:
+(empty)
+
+Instructions: make a system that will iterate over a folder of .gifs (default dir F:/repo) and ensure each gif is, at most, 256x256 and 12 fps.
+0: create WriteFile
+1: create NeuInterpolateVideo
+2: create ResizeVideoKeepAspectRatio
+3: create ReadFile
+4: create ForEachDirectory
+5: getid @0 "append"
+6: goto @5
+7: set false
+8: getid @1 "targetFPS"
+9: goto @8
+10: set 12.0
+11: getid @2 "maxWidth"
+12: goto @11
+13: set 256
+14: getid @2 "maxHeight"
+15: goto @14
+16: set 256
+17: getid @4 "directory"
+18: goto @17
+19: set "F:/repo"
+20: getid @4 "includeSubfolders"
+21: goto @20
+22: set false
+23: getid @4 "fileExtension"
+24: goto @23
+25: set ".gif"
+26: getid @1 "outputVideo"
+27: getid @0 "data"
+28: connect @26 @27
+# Connect ForEachDirectoryNode.filePath -> WriteFileNode.filePath
+29: getid @4 "filePath"
+30: getid @0 "filePath"
+31: connect @29 @30
+# Connect ResizeVideoKeepAspectRatioNode.outputVideo -> NeuInterpolateVideo.inputVideo
+32: getid @2 "outputVideo"
+33: getid @1 "inputVideo"
+34: connect @32 @33
+# Connect ReadFileNode.output -> ResizeVideoKeepAspectRatioNode.inputVideo
+35: getid @3 "output"
+36: getid @2 "inputVideo"
+37: connect @35 @36
+# Connect ForEachDirectoryNode.file -> ReadFileNode.filePath
+38: getid @4 "file"
+39: getid @3 "filePath"
+40: connect @38 @39
+**************************
+Current Graph:
+Ui Window Node (ID: -268105071)
+Type: com.loom.graph.nodes.UiWindowNode
+Position: (-1336.73, -842.34)
+Inputs:
+  enabled (Boolean, required)
+  sync (Object, optional)
+  camera (Camera, optional)
+  font (Font, optional)
+  parent (Display, optional)
+  min-height (Number, required)
+  max-height (Number, required)
+  min-width (Number, required)
+  max-width (Number, required)
+  title (String, required)
+  x (Number, required)
+  y (Number, required)
+Outputs:
+  enabled_ (Boolean, required) - value: true
+  _sync (Object, optional) - value: ""
+  error (Object, optional) - value: ""
+  parent_ (Display, optional) - value: ""
+  ui (Display, optional) - value: com.loom.graph.nodes.UiWindowNode$1@34474408
+Quick Settings: min-height set to -1.0, max-width set to -1.0, min-width set to -1.0, y set to 0.0, enabled enabled, x set to 0.0, max-height set to -1.0
+***
+Ui Canvas Node (ID: -39318894)
+Type: com.loom.graph.nodes.UiCanvasNode
+Position: (260.53, -498.23)
+Inputs:
+  enabled (Boolean, required)
+  sync (Object, optional)
+  camera (Camera, optional)
+  font (Font, optional)
+  parent (Display, optional) - connected to Node -268105071's "ui" output
+  width (Number, required)
+  height (Number, required)
+  script (String, required)
+Outputs:
+  enabled_ (Boolean, required) - value: true
+  _sync (Object, optional) - value: ""
+  error (Object, optional) - value: ""
+  parent_ (Display, optional) - value: com.loom.graph.nodes.UiWindowNode$1@34474408
+  ui (Display, optional) - value: com.jinteractive.gui.CanvasDisplay@52c3ea47
+  exception_log (String, optional) - value: "draw: MissingMethodExceptionNoStack: No signature of method: Script1.draw() is applicable for argument types: (com.jinteractive.main.FontFallbackGraphics2D) values: [com.jinteractive.main.FontFallbackGraphics2D[font=java.awt.Font[family=Space Mono,na..."
+Quick Settings: height set to 300.0, width set to 400.0, enabled enabled
+
+Instructions: display Hello World in flashing colors
+0: getid -39318894 "script"
+1: goto @0
+2: set "import groovy.transform.Field\n@Field boolean init=false\n@Field float t=0f\nvoid init(){ init=true }\nvoid tick(Float delta){ if(!init) init(); float dt=(delta!=null?delta:0.016f); t+=dt }\nvoid draw(Graphics2D g2d){ if(!init) init(); g2d.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);\n  g2d.setColor(java.awt.Color.BLACK); g2d.fillRect(0,0,uiWidth,uiHeight);\n  // Flashing color based on time\n  float s=(float)(Math.sin(t*4.0)*0.5+0.5); // 0..1\n  int r=(int)(50+205*s); int g=(int)(50+205*(1.0-s)); int b=255-(int)(155*Math.abs(0.5-s)*2);\n  java.awt.Color c=new java.awt.Color(Math.min(255,Math.max(0,r)), Math.min(255,Math.max(0,g)), Math.min(255,Math.max(0,b)));\n  g2d.setColor(c);\n  java.awt.Font f=new java.awt.Font(\"SansSerif\", java.awt.Font.BOLD, Math.max(18,(int)(uiHeight*0.25)));\n  g2d.setFont(f);\n  String msg=\"Hello World\";\n  java.awt.font.FontRenderContext frc=g2d.getFontRenderContext();\n  java.awt.geom.Rectangle2D bounds=f.getStringBounds(msg, frc);\n  int x=(int)(uiWidth/2 - bounds.getWidth()/2);\n  int y=(int)(uiHeight/2 - bounds.getHeight()/2 - bounds.getY());\n  // soft shadow\n  g2d.setColor(new java.awt.Color(0,0,0,120)); g2d.drawString(msg, x+3, y+3);\n  g2d.setColor(c); g2d.drawString(msg, x, y);\n}\nvoid destroy(){}\nvoid mouseDown(ButtonType b){}\nvoid mouseUp(ButtonType b){}\nvoid scroll(int a){}\nvoid keyDown(KeyEvent e){}\nvoid keyUp(KeyEvent e){}"
+**************************
+Current Graph:
+Number Node (ID: 700665248)
+Inputs:
+  enabled (Boolean, required) - quick value: true
+  sync (Object, optional)
+  value (Double, required) - quick value: 0.0
+Outputs:
+  enabled_ (Boolean, required)
+  _sync (Object, optional)
+  error (Object, optional)
+  output (Double, optional)
+
+Instructions: a system that classifies a number as even or odd
+0: create ModulusNode
+1: create NumericComparisonNode
+2: create IfNode
+3: create TextNode
+4: create TextNode
+5: create AlertNode
+6: getid 700665248 "output"
+7: getid @0 "a"
+8: connect @6 @7
+9: getid @0 "b"
+10: goto @9
+11: set 2
+12: getid @0 "output"
+13: getid @1 "value1"
+14: connect @12 @13
+15: getid @1 "value2"
+16: goto @15
+17: set 0
+18: getid @1 "equal"
+19: getid @2 "condition"
+20: connect @18 @19
+21: getid @3 "input"
+22: goto @21
+23: set "Even"
+24: getid @4 "input"
+25: goto @24
+26: set "Odd"
+27: getid @3 "output"
+28: getid @2 "trueValue"
+29: connect @27 @28
+30: getid @4 "output"
+31: getid @2 "falseValue"
+32: connect @30 @31
+33: getid @2 "output"
+34: getid @5 "message"
+35: connect @33 @34
+**************************
+Current Graph:
+(empty)
+
+Instructions: use a shader to create an app that lets me adjust the contrast and brightness of an image in real-time
+0: create WriteFile
+1: create ChooseFile
+2: create ShortText
+3: create UiSetValue
+4: create UiImage
+5: create UiButton
+6: create ShaderApply
+7: create ShaderInputs
+8: create ShaderInputs
+9: create ReadFile
+10: create ChooseFile
+11: create SoftSync
+12: create UiSlider
+13: create UiSlider
+14: create UiWindow
+15: create ShaderCompile
+16: create Text
+17: create Text
+18: getid @0 "append"
+19: goto @18
+20: set false
+21: getid @1 "fileTypes"
+22: goto @21
+23: set ".png"
+24: getid @1 "startDirectory"
+25: goto @24
+26: set "data"
+27: getid @2 "input"
+28: goto @27
+29: set "COMMENT: SOFT SYNC node is for triggering the shader node to update on value change for both contrast and brightness"
+30: getid @4 "width"
+31: goto @30
+32: set 256.0
+33: getid @4 "height"
+34: goto @33
+35: set 256.0
+36: getid @5 "text"
+37: goto @36
+38: set "save"
+39: getid @7 "paramName"
+40: goto @39
+41: set "contrast"
+42: getid @7 "paramType"
+43: goto @42
+44: set "float"
+45: getid @8 "paramName"
+46: goto @45
+47: set "brightness"
+48: getid @8 "paramType"
+49: goto @48
+50: set "float"
+51: getid @10 "fileTypes"
+52: goto @51
+53: set "png"
+54: getid @10 "startDirectory"
+55: goto @54
+56: set "data"
+57: getid @12 "label"
+58: goto @57
+59: set "Brightness"
+60: getid @12 "min"
+61: goto @60
+62: set 0.0
+63: getid @12 "max"
+64: goto @63
+65: set 1.0
+66: getid @12 "default"
+67: goto @66
+68: set 0.5
+69: getid @12 "width"
+70: goto @69
+71: set 250.0
+72: getid @13 "label"
+73: goto @72
+74: set "Contrast"
+75: getid @13 "min"
+76: goto @75
+77: set 0.0
+78: getid @13 "max"
+79: goto @78
+80: set 2.0
+81: getid @13 "default"
+82: goto @81
+83: set 1.0
+84: getid @13 "width"
+85: goto @84
+86: set 250.0
+87: getid @14 "min-height"
+88: goto @87
+89: set -1.0
+90: getid @14 "max-height"
+91: goto @90
+92: set -1.0
+93: getid @14 "min-width"
+94: goto @93
+95: set -1.0
+96: getid @14 "max-width"
+97: goto @96
+98: set -1.0
+99: getid @14 "x"
+100: goto @99
+101: set 0.0
+102: getid @14 "y"
+103: goto @102
+104: set 0.0
+105: getid @16 "input"
+106: goto @105
+107: set "#version 400 core\nin vec2 TexCoord;\nout vec4 FragColor;\nuniform sampler2D uTexture;\nuniform float brightness;\nuniform float contrast;\n\nvoid main(){\n    vec4 c = texture(uTexture, TexCoord);\n    float b = brightness - 0.5; // map 0..1 -> -0.5..+0.5\n    vec3 col = c.rgb + vec3(b);\n    col = (col - 0.5) * max(0.0, contrast) + 0.5; // contrast around 1.0 = no change\n    FragColor = vec4(clamp(col, 0.0, 1.0), c.a);\n}"
+108: getid @17 "input"
+109: goto @108
+110: set "// Vertex shader\n#version 400 core\nlayout (location = 0) in vec2 aPos;\nlayout (location = 1) in vec2 aTexCoord;\n\nout vec2 TexCoord;\n\nvoid main() {\n    gl_Position = vec4(aPos.x, aPos.y, 0.0, 1.0);\n    TexCoord = aTexCoord;\n}"
+111: getid @1 "enabled_"
+112: getid @0 "enabled"
+113: connect @111 @112
+114: getid @6 "outputImage"
+115: getid @0 "data"
+116: connect @114 @115
+117: getid @1 "selectedFile"
+118: getid @0 "filePath"
+119: connect @117 @118
+120: getid @5 "onClick"
+121: getid @1 "enabled"
+122: connect @120 @121
+123: getid @11 "_sync"
+124: getid @2 "sync"
+125: connect @123 @124
+126: getid @4 "ui"
+127: getid @3 "ui"
+128: connect @126 @127
+129: getid @6 "outputImage"
+130: getid @3 "new-value"
+131: connect @129 @130
+132: getid @5 "parent_"
+133: getid @4 "parent"
+134: connect @132 @133
+135: getid @12 "parent_"
+136: getid @5 "parent"
+137: connect @135 @136
+138: getid @11 "output"
+139: getid @6 "sync"
+140: connect @138 @139
+141: getid @9 "output"
+142: getid @6 "inputImage"
+143: connect @141 @142
+144: getid @15 "program"
+145: getid @6 "shaderProgram"
+146: connect @144 @145
+147: getid @7 "parameters"
+148: getid @6 "parameters"
+149: connect @147 @148
+150: getid @8 "parameters"
+151: getid @7 "existingParameters"
+152: connect @150 @151
+153: getid @13 "value"
+154: getid @7 "floatValue"
+155: connect @153 @154
+156: getid @12 "value"
+157: getid @8 "floatValue"
+158: connect @156 @157
+159: getid @10 "selectedFile"
+160: getid @9 "filePath"
+161: connect @159 @160
+162: getid @13 "value"
+163: getid @11 "input1"
+164: connect @162 @163
+165: getid @12 "value"
+166: getid @11 "input2"
+167: connect @165 @166
+168: getid @13 "parent_"
+169: getid @12 "parent"
+170: connect @168 @169
+171: getid @14 "ui"
+172: getid @13 "parent"
+173: connect @171 @172
+174: getid @17 "output"
+175: getid @15 "vertexShaderSource"
+176: connect @174 @175
+177: getid @16 "output"
+178: getid @15 "fragmentShaderSource"
+179: connect @177 @178
+**************************
+Current Graph:
+(empty)
+
+Instructions: create an example website/webapp
+0: create HttpReturn
+1: create Text
+2: create HttpReturn
+3: create Text
+4: create HttpReturn
+5: create BufferedImageToFavicon
+6: create ReadFile
+7: create HttpReturn
+8: create Text
+9: create HttpServer
+10: getid @0 "mimeType"
+11: goto @10
+12: set "text/css"
+13: getid @0 "statusCode"
+14: goto @13
+15: set 200
+16: getid @0 "path"
+17: goto @16
+18: set "/style.css"
+19: getid @1 "input"
+20: goto @19
+21: set ":root{--bg-0:#0B0F16;--bg-1:#111722;--bg-2:#151C28;--line-1:#232C3A;--line-2:#2E394A;--text-1:#E6EAF2;--text-2:#A4AFC0;--text-3:#7E8AA0;--accent:#FF3A8E;--accent-2:#FF5AA6;--success:#2BF4A3;--info:#5AD7FF;--warn:#FFD45A;--radius:12px;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:24px;--transition-fast:160ms}*{box-sizing:border-box}html,body{height:100%}body{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,\"Liberation Mono\",monospace;font-size:14px;line-height:1.45;letter-spacing:.2px;color:var(--text-1);background:\n  radial-gradient(1200px 1200px at -10% -10%,rgba(255,58,142,.08),transparent 60%),\n  radial-gradient(1000px 1000px at 110% 110%,rgba(90,215,255,.06),transparent 60%),\n  var(--bg-0);display:flex;min-height:100vh;flex-direction:column}\nheader,footer{background:var(--bg-1)}header{padding:16px 20px;border-bottom:2px solid var(--accent)}header h1{margin:0;font-weight:800;font-size:18px;letter-spacing:.3px}\nmain{flex:1;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:var(--space-3);padding:var(--space-5)}\nfooter{padding:16px 20px;border-top:1px solid var(--line-1);color:var(--text-3)}\n/* Text hierarchy */\n.p{color:var(--text-1)}.muted{color:var(--text-3)}.secondary{color:var(--text-2)}\n/* Links: neutral -> accent on hover */\na{color:var(--text-2);text-decoration:underline;text-decoration-color:transparent;transition:color var(--transition-fast) ease-out,text-decoration-color var(--transition-fast) ease-out}a:hover{color:var(--accent);text-decoration-color:var(--accent)}\n/* Buttons: matte, hairline, glow on hover/focus */\nbutton{background:var(--bg-2);color:var(--text-1);border:1px solid var(--line-2);border-radius:var(--radius);padding:10px 16px;cursor:pointer;transition:border-color var(--transition-fast) ease-out,box-shadow var(--transition-fast) ease-out,background var(--transition-fast) ease-out,opacity 120ms ease-out,transform 120ms ease-out;box-shadow:0 0 0 0 rgba(255,58,142,0)}button:hover{border-color:var(--accent);box-shadow:0 0 22px rgba(255,58,142,.16)}button:active{opacity:.96;transform:translateY(.5px)}button:focus{outline:0}button:focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,58,142,.35)}\n/* Panels / cards: tonal step + hairline + faint glow */\n.panel{background:var(--bg-1);border:1px solid var(--line-1);border-radius:var(--radius);box-shadow:0 0 24px rgba(21,28,40,.32)}.panel.elevated{background:var(--bg-2);border-color:var(--line-2);box-shadow:0 0 28px rgba(21,28,40,.44)}\n/* Pills & badges */\n.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:9999px;border:1px solid var(--line-2);background:var(--bg-2);color:var(--text-2);text-transform:uppercase;letter-spacing:.12em;font-size:11px}\n.badge--tool{background:var(--accent);color:#0B0F16;border:1px solid var(--accent);border-radius:9999px;padding:4px 10px;text-transform:uppercase;letter-spacing:.12em;font-size:11px;box-shadow:0 0 16px rgba(255,58,142,.35)}\n/* Hairlines */\n.hr,.divider{height:1px;background:var(--line-1);border:0;margin:var(--space-4) 0}\n/* Lists */\n.list{display:flex;flex-direction:column;background:var(--bg-1);border:1px solid var(--line-1);border-radius:var(--radius);overflow:hidden}.list .row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-top:1px solid var(--line-1)}.list .row:first-child{border-top:0}.list .row:hover{background:#121A26}\n/* Progress: thin rounded track with pink gradient fill */\n.progress{width:100%;height:8px;border-radius:9999px;background:var(--line-1);overflow:hidden;border:1px solid var(--line-2)}.progress__bar{height:100%;background:linear-gradient(90deg,var(--accent) 0%,var(--accent-2) 100%);box-shadow:inset 0 0 8px rgba(255,90,166,.4)}\n/* Accessibility: ensure strong contrast on text */\n:where(input,select,textarea){background:var(--bg-2);border:1px solid var(--line-2);color:var(--text-1);border-radius:var(--radius);padding:8px 10px;transition:border-color var(--transition-fast) ease-out,box-shadow var(--transition-fast) ease-out}:where(input,select,textarea):hover{border-color:var(--accent)}:where(input,select,textarea):focus-visible{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,58,142,.35)}\n/* Demo-specific tweaks */\n#msg{color:var(--text-2)}"
+22: getid @2 "mimeType"
+23: goto @22
+24: set "text/javascript"
+25: getid @2 "statusCode"
+26: goto @25
+27: set 200
+28: getid @2 "path"
+29: goto @28
+30: set "/app.js"
+31: getid @3 "input"
+32: goto @31
+33: set "console.log(\"Example app.js loaded\");\n  const btn=document.getElementById(\"btn\");\n  const msg=document.getElementById(\"msg\");\n  let n=0;\n  if(btn&&msg){\n    btn.addEventListener(\"click\",()=>{\n      n++;\n      msg.textContent=\"Button clicked \"+n+\" time\"+(n===1?\"\":\"s\")+\".\";\n    });\n  }\n"
+34: getid @4 "mimeType"
+35: goto @34
+36: set "image/x-icon"
+37: getid @4 "statusCode"
+38: goto @37
+39: set 200
+40: getid @4 "path"
+41: goto @40
+42: set "/favicon.ico"
+43: getid @5 "sizes"
+44: goto @43
+45: set "16,32,48"
+46: getid @6 "filePath"
+47: goto @46
+48: set "{{path-to-favicon}}"
+49: getid @7 "mimeType"
+50: goto @49
+51: set "text/html"
+52: getid @7 "statusCode"
+53: goto @52
+54: set 200
+55: getid @7 "path"
+56: goto @55
+57: set "/"
+58: getid @8 "input"
+59: goto @58
+60: set "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Example Site</title>\n<link rel=\"icon\" href=\"/favicon.ico\">\n<link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body>\n<header><h1>Example Website</h1></header>\n<main>\n<p id=\"msg\">Hello from Example Website.</p>\n<button id=\"btn\">Click me</button>\n<p><a href=\"https://example.com\" target=\"_blank\" rel=\"noopener\">Learn more</a></p>\n</main>\n<footer><small>&copy; 2025 Example</small></footer>\n<script src=\"/app.js\"></script>\n</body>\n</html>"
+61: getid @9 "port"
+62: goto @61
+63: set 5166
+64: getid @9 "GET"
+65: getid @0 "httpExchange"
+66: connect @64 @65
+67: getid @1 "output"
+68: getid @0 "data"
+69: connect @67 @68
+70: getid @9 "GET"
+71: getid @1 "sync"
+72: connect @70 @71
+73: getid @9 "GET"
+74: getid @2 "httpExchange"
+75: connect @73 @74
+76: getid @3 "output"
+77: getid @2 "data"
+78: connect @76 @77
+79: getid @9 "GET"
+80: getid @3 "sync"
+81: connect @79 @80
+82: getid @9 "GET"
+83: getid @4 "httpExchange"
+84: connect @82 @83
+85: getid @5 "favicon"
+86: getid @4 "data"
+87: connect @85 @86
+88: getid @6 "output"
+89: getid @5 "image"
+90: connect @88 @89
+91: getid @9 "GET"
+92: getid @7 "httpExchange"
+93: connect @91 @92
+94: getid @8 "output"
+95: getid @7 "data"
+96: connect @94 @95
+97: getid @9 "GET"
+98: getid @8 "sync"
+99: connect @97 @98
+**************************
+Current Graph:
+(empty)
+
+Instructions: Build an AI chatbot / assistant / agent chat app (UiAgentChat) whose AI can use graph tools: a roll_dice tool and a shout tool, each answered by its own AgentToolResponse branch that reads the tool call arguments with JsonObjectGet.
+0: create UiWindow
+1: create UiAgentChat
+2: create AgentToolResponse
+3: create JsonObjectGet
+4: create JsonObjectGet
+5: create RandomInteger
+6: create AgentToolResponse
+7: create JsonObjectGet
+8: create JsonObjectGet
+9: create StringToUpperCase
+10: getid @0 "title"
+11: goto @10
+12: set "Dice Agent"
+13: getid @1 "tools"
+14: goto @13
+15: set "[{\"name\":\"roll_dice\",\"description\":\"Roll a die and return the result.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"sides\":{\"type\":\"integer\",\"description\":\"Number of sides, e.g. 6\"}},\"required\":[\"sides\"]}},{\"name\":\"shout\",\"description\":\"Return the text in upper case.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}}]"
+16: getid @1 "systemPrompt"
+17: goto @16
+18: set "You are a playful game master. Use roll_dice for any dice roll."
+19: getid @0 "ui"
+20: getid @1 "parent"
+21: connect @19 @20
+22: getid @2 "tool"
+23: goto @22
+24: set "roll_dice"
+25: getid @3 "key"
+26: goto @25
+27: set "arguments"
+28: getid @4 "key"
+29: goto @28
+30: set "sides"
+31: getid @5 "min"
+32: goto @31
+33: set 1
+34: getid @1 "toolCall"
+35: getid @3 "jsonObject"
+36: connect @34 @35
+37: getid @3 "value"
+38: getid @4 "jsonObject"
+39: connect @37 @38
+40: getid @4 "value"
+41: getid @5 "max"
+42: connect @40 @41
+43: getid @5 "output"
+44: getid @2 "response"
+45: connect @43 @44
+46: getid @1 "toolCall"
+47: getid @2 "toolCall"
+48: connect @46 @47
+49: getid @6 "tool"
+50: goto @49
+51: set "shout"
+52: getid @7 "key"
+53: goto @52
+54: set "arguments"
+55: getid @8 "key"
+56: goto @55
+57: set "text"
+58: getid @1 "toolCall"
+59: getid @7 "jsonObject"
+60: connect @58 @59
+61: getid @7 "value"
+62: getid @8 "jsonObject"
+63: connect @61 @62
+64: getid @8 "value"
+65: getid @9 "input"
+66: connect @64 @65
+67: getid @9 "output"
+68: getid @6 "response"
+69: connect @67 @68
+70: getid @1 "toolCall"
+71: getid @6 "toolCall"
+72: connect @70 @71

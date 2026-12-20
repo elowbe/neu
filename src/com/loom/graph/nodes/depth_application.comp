@@ -1,0 +1,165 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// GPU form of DepthApplicationSupport.rasterize; keep the arithmetic in step.
+// Rebuild depth_application.spv after editing:
+//   glslangValidator -V --target-env vulkan1.0 depth_application.comp -o depth_application.spv
+//
+// The CPU draws triangles in quad order and a pixel keeps the last triangle
+// reaching its greatest depth. Here that is three passes:
+//   0: per quad, atomicMax each covered pixel's depth + 1 into zbuf
+//   1: per quad, atomicMax triangle index + 1 into winner where depth matches
+//   2: per pixel, interpolate the winning triangle's color (0 = hole)
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 0) readonly buffer VertexX { int vx[]; };
+layout(std430, binding = 1) readonly buffer VertexY { int vy[]; };
+layout(std430, binding = 2) readonly buffer Depth { int depth[]; };
+layout(std430, binding = 3) readonly buffer Color { int color[]; };
+layout(std430, binding = 4) buffer ZBuffer { uint zbuf[]; };
+layout(std430, binding = 5) buffer Winner { uint winner[]; };
+layout(std430, binding = 6) writeonly buffer Output { int outPixels[]; };
+
+layout(push_constant) uniform Params {
+    int width;
+    int height;
+    int pass;
+} pc;
+
+const int SUBPIXEL_BITS = 8;
+
+int64_t edge(ivec2 a, ivec2 b, ivec2 p) {
+    return int64_t(b.x - a.x) * int64_t(p.y - a.y) - int64_t(b.y - a.y) * int64_t(p.x - a.x);
+}
+
+// Exact for triangles narrower than 2^15 fixed-point units (128 px) on both
+// axes: every factor is below 2^15, so products and their difference fit in
+// 32 bits. Apple GPUs emulate 64-bit multiplies, so this is the common path.
+int edge32(ivec2 a, ivec2 b, ivec2 p) {
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+// Exact floor(n / d) for 0 <= n and 0 < d: a float estimate corrected with
+// integer remainders, because emulated 64-bit division is slow.
+int64_t divide(int64_t n, int64_t d) {
+    int64_t q = int64_t(float(n) / float(d));
+    int64_t r = n - q * d;
+    while (r < 0) {
+        q--;
+        r += d;
+    }
+    while (r >= d) {
+        q++;
+        r -= d;
+    }
+    return q;
+}
+
+ivec2 vertex(int i) {
+    return ivec2(vx[i], vy[i]);
+}
+
+void rasterTriangle(int a, int b, int c, uint triangle) {
+    ivec2 A = vertex(a), B = vertex(b), C = vertex(c);
+    int64_t area = edge(A, B, C);
+    if (area <= 0) {
+        return;
+    }
+    int round = (1 << SUBPIXEL_BITS) - 1;
+    int x0 = max(0, (min(A.x, min(B.x, C.x)) + round) >> SUBPIXEL_BITS);
+    int x1 = min(pc.width - 1, max(A.x, max(B.x, C.x)) >> SUBPIXEL_BITS);
+    int y0 = max(0, (min(A.y, min(B.y, C.y)) + round) >> SUBPIXEL_BITS);
+    int y1 = min(pc.height - 1, max(A.y, max(B.y, C.y)) >> SUBPIXEL_BITS);
+    ivec2 lo = min(A, min(B, C)), hi = max(A, max(B, C));
+    bool narrow = all(lessThan(hi - lo, ivec2(1 << 15)));
+    int64_t da = depth[a], db = depth[b], dc = depth[c];
+    for (int py = y0; py <= y1; py++) {
+        for (int px = x0; px <= x1; px++) {
+            ivec2 P = ivec2(px << SUBPIXEL_BITS, py << SUBPIXEL_BITS);
+            int64_t w0, w1, w2;
+            if (narrow) {
+                int e0 = edge32(B, C, P), e1 = edge32(C, A, P), e2 = edge32(A, B, P);
+                if (e0 < 0 || e1 < 0 || e2 < 0) {
+                    continue;
+                }
+                w0 = e0;
+                w1 = e1;
+                w2 = e2;
+            } else {
+                w0 = edge(B, C, P);
+                w1 = edge(C, A, P);
+                w2 = edge(A, B, P);
+                if (w0 < 0 || w1 < 0 || w2 < 0) {
+                    continue;
+                }
+            }
+            uint z = uint(divide(da * w0 + db * w1 + dc * w2, area)) + 1u;
+            int idx = py * pc.width + px;
+            if (pc.pass == 0) {
+                atomicMax(zbuf[idx], z);
+            } else if (zbuf[idx] == z) {
+                atomicMax(winner[idx], triangle + 1u);
+            }
+        }
+    }
+}
+
+int channel(int argb, int shift) {
+    return (argb >> shift) & 0xFF;
+}
+
+int interpolate(int ca, int cb, int cc, int shift, int64_t w0, int64_t w1, int64_t w2, int64_t area) {
+    return int(divide(channel(ca, shift) * w0 + channel(cb, shift) * w1 + channel(cc, shift) * w2 + area / 2, area));
+}
+
+void resolve(int px, int py) {
+    int idx = py * pc.width + px;
+    uint won = winner[idx];
+    if (won == 0u) {
+        outPixels[idx] = 0;
+        return;
+    }
+    uint triangle = won - 1u;
+    uint quad = triangle >> 1;
+    int qx = int(quad % uint(pc.width - 1));
+    int qy = int(quad / uint(pc.width - 1));
+    int a = qy * pc.width + qx;
+    int b, c;
+    if ((triangle & 1u) == 0u) {
+        b = a + 1;
+        c = a + pc.width + 1;
+    } else {
+        b = a + pc.width + 1;
+        c = a + pc.width;
+    }
+    ivec2 A = vertex(a), B = vertex(b), C = vertex(c);
+    ivec2 P = ivec2(px << SUBPIXEL_BITS, py << SUBPIXEL_BITS);
+    int64_t area = edge(A, B, C);
+    int64_t w0 = edge(B, C, P);
+    int64_t w1 = edge(C, A, P);
+    int64_t w2 = edge(A, B, P);
+    int ca = color[a], cb = color[b], cc = color[c];
+    int r = interpolate(ca, cb, cc, 16, w0, w1, w2, area);
+    int g = interpolate(ca, cb, cc, 8, w0, w1, w2, area);
+    int bl = interpolate(ca, cb, cc, 0, w0, w1, w2, area);
+    outPixels[idx] = int(0xFF000000u) | (r << 16) | (g << 8) | bl;
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    if (pc.pass == 2) {
+        if (x < pc.width && y < pc.height) {
+            resolve(x, y);
+        }
+        return;
+    }
+    if (x >= pc.width - 1 || y >= pc.height - 1) {
+        return;
+    }
+    int i00 = y * pc.width + x;
+    uint quad = uint(y) * uint(pc.width - 1) + uint(x);
+    rasterTriangle(i00, i00 + 1, i00 + pc.width + 1, quad * 2u);
+    rasterTriangle(i00, i00 + pc.width + 1, i00 + pc.width, quad * 2u + 1u);
+}

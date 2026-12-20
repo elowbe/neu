@@ -1,0 +1,289 @@
+package com.neoloom.main;
+
+import java.io.File;
+import java.util.ArrayList;
+
+import org.json.JSONObject;
+
+import com.jinteractive.gui.Display;
+import com.jinteractive.gui.InputDisplay;
+import com.jinteractive.gui.nodes.NodeGraph;
+import com.jinteractive.main.GraphicsPanel;
+import com.jinteractive.math.Vector2D;
+import com.loom.graph.Attribute;
+import com.loom.graph.Graph;
+import com.loom.graph.Node;
+
+public class NeuGraph extends NodeGraph {
+	private static int ports;
+	public Graph graph;
+	private Graph currentGraph;
+	private volatile Thread executionThread;
+	public File file;
+	private String transientTabTitle;
+	private boolean benchmarkWorkspace;
+	public Vector2D cameraPos;
+	public float cameraZoom = .4f;
+	private BuildProfile buildProfile = BuildProfile.defaults();
+	
+	private volatile long savedStateFingerprint;
+	private volatile long savedBuildProfileFingerprint;
+	private volatile boolean savedStateKnown;
+	private final GraphHistory history = new GraphHistory(this);
+
+	public NeuGraph() {
+		graph = new Graph();
+		markSaved();
+		
+	}
+
+	@Override
+	public void destroy() {
+		// TODO Auto-generated method stub
+		super.destroy();
+		
+	}
+
+	public boolean isUnsaved() {
+		return !savedStateKnown || GraphStateFingerprint.compute(graph) != savedStateFingerprint
+				|| buildProfile.fingerprint() != savedBuildProfileFingerprint;
+	}
+
+	/** Updates the cheap comparison baseline after a successful open or save. */
+	public void markSaved() {
+		savedStateFingerprint = GraphStateFingerprint.compute(graph);
+		savedBuildProfileFingerprint = buildProfile.fingerprint();
+		savedStateKnown = true;
+		changed = false;
+	}
+
+	public BuildProfile getBuildProfile() {
+		return buildProfile.copy();
+	}
+
+	public void setBuildProfile(BuildProfile profile) {
+		buildProfile = profile == null ? BuildProfile.defaults() : profile.copy();
+		changed = true;
+	}
+
+	/** Loads both the executable graph and Neu-owned document metadata. */
+	public void loadDocument(JSONObject document) {
+		if (document == null) {
+			throw new IllegalArgumentException("A .neu document is required");
+		}
+		graph = Graph.fromJSON(document);
+		buildProfile = BuildProfile.fromDocument(document);
+	}
+
+	/** Serializes the graph plus editor/build metadata stored by this .neu file. */
+	public JSONObject toDocumentJSON() {
+		JSONObject document = graph.toJSON();
+		buildProfile.writeToDocument(document);
+		return document;
+	}
+
+	public void execute() {
+		if (graph == null)
+			return;
+		if (graph.isRunning) {
+			return;
+		}
+		graph.reset();
+		setNodeQuickInputs();
+		Thread runner = new Thread(graph::execute, "Neu graph");
+		executionThread = runner;
+		runner.start();
+	}
+
+	/** Graph.stop clears isRunning immediately, before the execution loop has actually returned. */
+	public boolean executionInFlight() {
+		Thread runner = executionThread;
+		return graph.isRunning || (runner != null && runner.isAlive());
+	}
+
+	/** Executes through the same reset and editor-input synchronization as Run, but waits for completion. */
+	public void executeSynchronously() {
+		if (graph == null) return;
+		if (graph.isRunning) graph.stop();
+		graph.reset();
+		setNodeQuickInputs();
+		graph.execute();
+	}
+
+	public String getTabTitle() {
+		return file != null ? file.getName()
+				: transientTabTitle == null || transientTabTitle.isBlank() ? "untitled" : transientTabTitle;
+	}
+
+	public void setTransientTabTitle(String title) {
+		transientTabTitle = title;
+	}
+
+	public boolean isBenchmarkWorkspace() {
+		return benchmarkWorkspace;
+	}
+
+	public void setBenchmarkWorkspace(boolean value) {
+		benchmarkWorkspace = value;
+	}
+
+	public void setNodeQuickInputs() {
+		for (int i = 0; i < nodes.size(); i++) {
+			NeuNode node = (NeuNode) nodes.get(i);
+			if (node != null) {
+				node.setInputs();
+			}
+		}
+	}
+
+	public void resetChangedState() {
+		changed = false;
+	}
+
+	public NeuNode findParentNode(Attribute attribute) {
+		for (int i = 0; i < nodes.size(); i++) {
+			NeuNode node = (NeuNode) nodes.get(i);
+			if (node.getNode().getAttributes().contains(attribute)) {
+				return node;
+			}
+		}
+		return null;
+	}
+
+	private ArrayList<NeuNode> neunodes = new ArrayList<NeuNode>();
+
+	public void update(GraphicsPanel panel, float delta) {
+		if (graph != currentGraph && graph != null) {
+			setPanel(panel);
+			clear();
+			// clear() destroys the old displays, but this typed convenience list used
+			// to retain every destroyed NeuNode forever across refresh/tab loads.
+			neunodes.clear();
+
+			for (Node node : graph.getNodeList()) {
+
+				createDisplay(panel, node);
+			}
+			for (NeuNode newNode : neunodes) newNode.syncVisualConnections();
+			currentGraph = graph;
+
+		}
+
+		setNodeQuickInputs();
+
+	}
+
+	/** Builds the editor card for a Loom node at its saved position with its saved quick values. */
+	public NeuNode createDisplay(GraphicsPanel panel, Node node) {
+		Vector2D position = new Vector2D();
+		if (node.properties.has("x") && node.properties.has("y")) {
+			position.x = node.properties.getFloat("x");
+			position.y = node.properties.getFloat("y");
+		}
+		NeuNode display = new NeuNode(panel, this, position, node);
+		display.loadQuickValues();
+		neunodes.add(display);
+		return display;
+	}
+
+	/** The editor card showing {@code node}, or null when it has none. */
+	public NeuNode displayOf(Node node) {
+		for (int i = 0; i < nodes.size(); i++) {
+			if (nodes.get(i) instanceof NeuNode display && display.getNode() == node) {
+				return display;
+			}
+		}
+		return null;
+	}
+
+	/** Removes a node along with its card, if it has one. */
+	void destroyNode(Node node) {
+		NeuNode display = displayOf(node);
+		if (display == null) {
+			node.destroy();
+			return;
+		}
+		display.destroy();
+		neunodes.remove(display);
+	}
+
+	/** False while {@link #update} still has to rebuild every card from a newly assigned graph. */
+	boolean displaysMatchGraph() {
+		return graph == currentGraph;
+	}
+
+	void syncDisplays() {
+		for (int i = 0; i < nodes.size(); i++) {
+			if (nodes.get(i) instanceof NeuNode display) {
+				display.syncVisualConnections();
+			}
+		}
+	}
+
+	public void forceRenderNodes() {
+		for (NeuNode node : neunodes) {
+			node.waitFrames = 10;
+		}
+	}
+
+	@Override
+	public void refresh() {
+		if (Display.getFocused() instanceof InputDisplay)
+			return;
+		setNodeQuickInputs();
+		JSONObject r = graph.toJSON();
+		graph.stop();
+		long startTime = System.currentTimeMillis();
+		
+		while(graph.active && System.currentTimeMillis() - startTime < 250) {
+			try {
+				Thread.sleep(10);
+			} catch (InterruptedException e) {
+				// TODO Auto-generated catch block
+				e.printStackTrace();
+			}
+		}
+		graph.reset();
+		clear();
+		if (graph == null) {
+			graph = new Graph();
+		}
+		graph = Graph.fromJSON(r);
+	}
+
+	@Override
+	public String getSaveString() {
+		return toDocumentJSON().toString();
+	}
+
+	/** Marks an undo boundary; call before the edit it should protect. */
+	@Override
+	public synchronized void createHistoricRecord(boolean clearFuture) {
+		history.checkpoint(clearFuture);
+	}
+
+	@Override
+	public synchronized void clearFuture() {
+		history.clearRedo();
+		super.clearFuture();
+	}
+
+	@Override
+	public synchronized void undo() {
+		if (Display.getFocused() instanceof InputDisplay)
+			return;
+		history.undo();
+	}
+
+	@Override
+	public synchronized void redo() {
+		if (Display.getFocused() instanceof InputDisplay)
+			return;
+		history.redo();
+	}
+
+	/** Bytes of node state held by undo and redo. */
+	synchronized long retainedHistoryBytes() {
+		return history.retainedBytes();
+	}
+}

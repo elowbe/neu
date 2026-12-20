@@ -1,0 +1,753 @@
+package com.neoloom.mcp;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import com.jinteractive.main.Env;
+import com.neoloom.main.AgentGuidance;
+import com.neoloom.main.MagicHand;
+import com.neoloom.main.NeuGraph;
+import com.neoloom.main.Submodules;
+import com.neoloom.project.NeuProject;
+
+/**
+ * Owns Neu's MCP server and runs MCP-based agents against it, one
+ * {@link Session} per editor tab.
+ * <p>
+ * The server starts on first use and lives for the rest of the app. Every run
+ * gets its own bearer token, which is how a tool call finds the session (and so
+ * the graph) it belongs to; the token is revoked when the run ends or is
+ * stopped, so a CLI that outlives its run cannot keep editing the graph. Runs in
+ * different sessions are independent and can overlap.
+ */
+public final class NeuMcpAgentService {
+
+	public static final String SERVER_VERSION = "1.0.0";
+
+	/** Draws the agent's edits: MagicHands shown on the canvas while a script runs. */
+	public interface MagicHandHost {
+		/** Creates a MagicHand on the graph and registers it for drawing. */
+		MagicHand openMagicHand(NeuGraph graph);
+
+		/** Unregisters and destroys a hand from {@link #openMagicHand}. */
+		void closeMagicHand(MagicHand hand);
+	}
+
+	private final MagicHandHost hands;
+	private final Supplier<String> ollamaUrl;
+	private final Set<String> cancelledTokens = ConcurrentHashMap.newKeySet();
+	private final Map<String, Session> sessionsByToken = new ConcurrentHashMap<>();
+	private final BlenderBridge blender = new BlenderBridge();
+	private McpServer server;
+	/** Names the user's agent tools are published under, so a refresh can replace them. */
+	private final Set<String> customToolNames = new java.util.HashSet<>();
+	/** The enabled agent tools as of the last refresh, for the system prompt. */
+	private volatile List<CustomAgentTool> customTools = List.of();
+	/** What the user's tools produced, per conversation, for chaining and saving. */
+	private ToolOutputs toolOutputs;
+
+	public NeuMcpAgentService(MagicHandHost hands, Supplier<String> ollamaUrl) {
+		this.hands = hands;
+		this.ollamaUrl = ollamaUrl;
+	}
+
+	/** A new session whose runs edit {@code graph}. */
+	public Session newSession(NeuGraph graph) {
+		return new Session(graph);
+	}
+
+	/** Starts the server if needed and returns its endpoint. */
+	public synchronized String ensureStarted() throws IOException {
+		if (server == null) {
+			McpServer created = new McpServer("neu", "Neu", SERVER_VERSION, SERVER_INSTRUCTIONS);
+			toolOutputs = new ToolOutputs(sessionsByToken::get, this::graphFolder);
+			NeuMcpTools.GraphHost graphs = new NeuMcpTools.GraphHost() {
+				@Override
+				public NeuGraph graph(String token) {
+					Session session = token == null ? null : sessionsByToken.get(token);
+					return session == null ? null : session.graph;
+				}
+
+				@Override
+				public String retainOutput(McpServer.CallContext context, String label, Object value) {
+					return toolOutputs.put(context, toolOutputs.beginRun(context), "get_terminal_value", label, value);
+				}
+
+				@Override
+				public MagicHand openMagicHand(NeuGraph graph) {
+					return hands.openMagicHand(graph);
+				}
+
+				@Override
+				public void closeMagicHand(MagicHand hand) {
+					hands.closeMagicHand(hand);
+				}
+			};
+			new NeuMcpTools(graphs, cancelledTokens::contains).registerAll(created);
+			new SubmoduleMcpTools(graphs, cancelledTokens::contains).registerAll(created);
+			new UiMcpTools(graphs::graph, token -> !sessionsByToken.containsKey(token)
+					|| cancelledTokens.contains(token)).registerAll(created);
+			ResourceMcpTools files = new ResourceMcpTools(this::graphFolder, token -> {
+				Session session = sessionsByToken.get(token);
+				return session != null && session.fullVideo;
+			});
+			files.registerAll(created);
+			files.registerProjectWriter(created, this::projectResources, graphs::graph);
+			new BlenderMcpTools(blender, this::projectResources, this::graphFolder).registerAll(created);
+			toolOutputs.registerAll(created);
+			created.start(configuredPort());
+			server = created;
+		}
+		refreshCustomTools();
+		return server.endpoint();
+	}
+
+	/**
+	 * Republishes the user's agent tools (Settings > Agent Tools) from
+	 * settings.json: enabled ones whose .neu file exists. Runs before every agent
+	 * run, so a change in Settings applies to the next message. A name that
+	 * clashes with a built-in tool is published as {@code custom_<name>}.
+	 */
+	private synchronized void refreshCustomTools() {
+		if (server == null) {
+			return;
+		}
+		customToolNames.forEach(server::removeTool);
+		customToolNames.clear();
+		Set<String> taken = new java.util.HashSet<>();
+		for (McpServer.Tool tool : server.tools()) {
+			taken.add(tool.name().toLowerCase(Locale.ROOT));
+		}
+		List<CustomAgentTool> published = new java.util.ArrayList<>();
+		for (CustomAgentTool tool : CustomAgentTool.load()) {
+			if (!tool.enabled() || !tool.file().isFile() || CustomAgentTool.nameProblem(tool.name()) != null) {
+				continue;
+			}
+			String name = tool.name();
+			if (taken.contains(name.toLowerCase(Locale.ROOT))) {
+				name = ("custom_" + name).length() > 64 ? ("custom_" + name).substring(0, 64) : "custom_" + name;
+			}
+			if (!taken.add(name.toLowerCase(Locale.ROOT))) {
+				continue;
+			}
+			try {
+				server.addTool(CustomAgentTools.toMcpTool(tool, name, cancelledTokens::contains, toolOutputs));
+				customToolNames.add(name);
+				published.add(new CustomAgentTool(tool.id(), name, tool.path(), tool.description(), true));
+			} catch (Exception error) {
+				System.err.println("Could not publish agent tool " + tool.name() + " (" + tool.path() + "): "
+						+ error.getMessage());
+			}
+		}
+		customTools = List.copyOf(published);
+	}
+
+	/** A note listing the user's own tools, or "" when there are none. */
+	static String customToolsPrompt(List<CustomAgentTool> tools) {
+		if (tools.isEmpty()) {
+			return "";
+		}
+		StringBuilder out = new StringBuilder("\n\nThe user added tools of their own: Neu graphs that run headless and "
+				+ "return their outputs. Use one whenever the request fits what it does, rather than rebuilding "
+				+ "that work in the graph. Every output comes back with a reference like $r1.image: pass it as "
+				+ "an argument of another of these tools to chain them, look at it with get_tool_output, or "
+				+ "write it to a file with save_tool_output (then use that path anywhere):\n");
+		for (CustomAgentTool tool : tools) {
+			out.append("- ").append(tool.name()).append(": ")
+					.append(tool.description().isBlank() ? "runs " + tool.file().getName() : tool.description())
+					.append('\n');
+		}
+		return out.toString().stripTrailing();
+	}
+
+	/**
+	 * The res/ folder a run may write to: its project's, while the run is live
+	 * and the graph is still in the project it started in; otherwise null.
+	 */
+	private Path projectResources(String token) {
+		Session session = sessionsByToken.get(token);
+		Path bound = session == null ? null : session.runResources;
+		if (bound == null || cancelledTokens.contains(token)) {
+			return null;
+		}
+		NeuProject project = Submodules.projectOf(session.graph);
+		return project != null && bound.equals(project.resDir().toPath()) ? bound : null;
+	}
+
+	/**
+	 * Where relative paths of the file tools start: the project root for a graph in
+	 * a Neu project (so res/..., src/... and lib/... work), else the graph's folder;
+	 * null when the graph has not been saved.
+	 */
+	private Path graphFolder(String token) {
+		Session session = sessionsByToken.get(token);
+		return session == null ? null : session.outputFolder();
+	}
+
+	public synchronized void shutdown() {
+		if (server != null) {
+			server.stop();
+			server = null;
+		}
+	}
+
+	private synchronized String issueToken(Session session) {
+		String token = server.issueToken();
+		sessionsByToken.put(token, session);
+		return token;
+	}
+
+	private synchronized void revokeToken(String token) {
+		sessionsByToken.remove(token);
+		if (server != null) {
+			server.revokeToken(token);
+		}
+	}
+
+	/**
+	 * One tab's conversation with the agent: the graph it edits, the Claude
+	 * config it is pinned to, and at most one run at a time.
+	 */
+	public final class Session {
+		private final NeuGraph graph;
+		private final AgentSession agentSession = new AgentSession();
+		private volatile McpAgent currentAgent;
+		private volatile String currentToken;
+		// A save-as or project switch must never redirect a running agent's writes.
+		private volatile Path runResources;
+		private volatile boolean fullVideo;
+		private volatile boolean stopRequested;
+
+		private Session(NeuGraph graph) {
+			this.graph = graph;
+		}
+
+		public NeuGraph graph() {
+			return graph;
+		}
+
+		public Path outputFolder() {
+			NeuProject project = graph == null ? null : Submodules.projectOf(graph);
+			if (project != null) {
+				return project.root().toPath();
+			}
+			File file = graph == null ? null : graph.file;
+			File folder = file == null ? null : file.getAbsoluteFile().getParentFile();
+			return folder == null ? null : folder.toPath();
+		}
+
+		/** Resolve only this tab's outputs, even after the run token has expired. */
+		public Object toolOutput(String ref) {
+			ToolOutputs.Entry entry = toolOutputs == null ? null : toolOutputs.getForScope(this, ref);
+			return entry == null ? null : entry.value();
+		}
+
+		/** Pins the Claude profile to this conversation. */
+		public AgentSession agentSession() {
+			return agentSession;
+		}
+
+		public boolean isRunning() {
+			return currentToken != null;
+		}
+
+		/** Stops the current run: revokes its token and kills the CLI or model call. */
+		public void stop() {
+			stopRequested = true;
+			String token = currentToken;
+			if (token != null) {
+				cancelledTokens.add(token);
+				revokeToken(token);
+			}
+			McpAgent agent = currentAgent;
+			if (agent != null) {
+				agent.cancel();
+			}
+		}
+
+		/**
+		 * Runs one agent turn and blocks until it finishes.
+		 *
+		 * @param model           "provider:model" from the model picker
+		 * @param claudeConfigDir CLAUDE_CONFIG_DIR for Claude Code, null for its
+		 *                        default; must match what the session is bound to
+		 * @param chatlog         prior messages as {role, content, images?}, may be
+		 *                        null
+		 * @return the agent's final message
+		 * @throws AgentSession.ConfigLockedException if the session already uses
+		 *                                            another Claude config
+		 * @throws IllegalStateException              if this session is already
+		 *                                            running
+		 */
+		public String run(String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
+				String message, McpAgent.Listener listener) throws Exception {
+			return run(model, reasoningEffort, claudeConfigDir, chatlog, message, List.of(), listener);
+		}
+
+		/** As above, with images (window snips) the user attached to {@code message}. */
+		public String run(String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
+				String message, List<Path> images, McpAgent.Listener listener) throws Exception {
+			return run(agentFor(model), model, reasoningEffort, claudeConfigDir, chatlog, message, images, listener);
+		}
+
+		String run(McpAgent agent, String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
+				String message, McpAgent.Listener listener) throws Exception {
+			return run(agent, model, reasoningEffort, claudeConfigDir, chatlog, message, List.of(), listener);
+		}
+
+		String run(McpAgent agent, String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
+				String message, List<Path> images, McpAgent.Listener listener) throws Exception {
+			String endpoint = ensureStarted();
+			synchronized (this) {
+				if (currentToken != null) {
+					throw new IllegalStateException("The agent is already running in this tab.");
+				}
+				stopRequested = false;
+				NeuProject project = graph == null ? null : Submodules.projectOf(graph);
+				runResources = project == null ? null : project.resDir().toPath();
+				fullVideo = usesCodexVideo(model);
+				currentToken = issueToken(this);
+			}
+			String token = currentToken;
+			try {
+				String boundConfigDir = agentSession.begin(claudeConfigDir);
+				try {
+					currentAgent = agent;
+					McpAgent.Request request = new McpAgent.Request(model, reasoningEffort,
+							AgentGuidance.withCustomInstructions(
+									systemPrompt(runResources != null, blender.isListening(), blender.address())
+											+ customToolsPrompt(customTools)),
+							ProjectAgentContext.describe(graph) + buildPrompt(chatlog, message, images, fullVideo),
+							endpoint, token, () -> stopRequested, boundConfigDir,
+							// Backends that take pictures directly get only the images; every file is in the prompt.
+							images.stream().filter(file -> ResourceMcpTools.imageType(file) != null).toList(),
+							fullVideo ? images.stream().filter(NeuMcpAgentService::videoFile)
+									.map(Path::toAbsolutePath).distinct().toList() : List.of());
+					return agent.run(request, listener);
+				} finally {
+					agentSession.end();
+				}
+			} finally {
+				currentAgent = null;
+				revokeToken(token);
+				cancelledTokens.remove(token);
+				synchronized (this) {
+					runResources = null;
+					currentToken = null;
+				}
+			}
+		}
+	}
+
+	McpAgent agentFor(String model) {
+		String provider = provider(model);
+		return switch (provider) {
+		case "anthropic" -> new CliMcpAgent(CliMcpAgent.Cli.CLAUDE);
+		case "openai" -> new CliMcpAgent(CliMcpAgent.Cli.CODEX);
+		case "ollama" -> new OllamaMcpAgent(ollamaUrl);
+		case LocalMcpAgent.PROVIDER -> new LocalMcpAgent();
+		default -> throw new IllegalArgumentException("The agent can’t use '" + model
+				+ "'. Choose an OpenAI, Anthropic, Ollama or local model.");
+		};
+	}
+
+	static String provider(String model) {
+		if (model == null) {
+			return "";
+		}
+		int separator = model.indexOf(':');
+		return (separator < 0 ? "" : model.substring(0, separator)).trim().toLowerCase(Locale.ROOT);
+	}
+
+	static String buildPrompt(JSONArray chatlog, String message) {
+		return buildPrompt(chatlog, message, List.of());
+	}
+
+	static String buildPrompt(JSONArray chatlog, String message, List<Path> images) {
+		return buildPrompt(chatlog, message, images, false);
+	}
+
+	static boolean usesCodexVideo(String model) {
+		return "openai:gpt-6.3-astra".equalsIgnoreCase(model);
+	}
+
+	private static boolean videoFile(Path file) {
+		return ResourceMcpTools.isVideo(file) && !java.nio.file.Files.isDirectory(file);
+	}
+
+	static String buildPrompt(JSONArray chatlog, String message, List<Path> images, boolean fullVideo) {
+		StringBuilder prompt = new StringBuilder();
+		if (chatlog != null && chatlog.length() > 0) {
+			prompt.append("=== Conversation so far ===\n");
+			for (int i = 0; i < chatlog.length(); i++) {
+				JSONObject entry = chatlog.optJSONObject(i);
+				JSONArray entryImages = entry == null ? null : entry.optJSONArray("images");
+				boolean hasImages = entryImages != null && !entryImages.isEmpty();
+				if (entry == null || (entry.optString("content", "").isBlank() && !hasImages)) {
+					continue;
+				}
+				prompt.append('[').append(entry.optString("role", "user")).append("]\n")
+						.append(entry.optString("content")).append('\n');
+				for (int j = 0; hasImages && j < entryImages.length(); j++) {
+					prompt.append("(attached file: ").append(entryImages.optString(j)).append(")\n");
+				}
+				prompt.append('\n');
+			}
+			prompt.append("=== End of conversation ===\n\n");
+		}
+		prompt.append("User request:\n").append(message == null ? "" : message);
+		if (images != null && !images.isEmpty()) {
+			prompt.append("\n\nThe user attached ").append(images.size() == 1 ? "a file" : images.size() + " files")
+					.append(" to this request (window snips, or files they dropped in). Look at ")
+					.append(images.size() == 1 ? "it" : "each one")
+					.append(" before answering: view_image for images")
+					.append(fullVideo ? "" : " and videos")
+					.append(", read_file for text, code and PDFs, list_directory for folders.\n");
+			for (Path file : images) {
+				prompt.append("- ").append(fullVideo && videoFile(file) ? file.toAbsolutePath() : file)
+						.append(attachmentKind(file)).append('\n');
+			}
+		}
+		if (fullVideo) {
+			prompt.append("""
+
+					For each video attached to this request, first upload the complete original file using Codex
+					Video Understanding (video_understanding.get_metadata) with its exact absolute path.
+					Use the returned source_ref with video_understanding.video_view to inspect the full duration,
+					including relevant audio. Continue through pages as needed. For an earlier attachment, do this
+					only when needed for the request. Never extract frames locally or use view_image for video.
+					If upload or viewing fails, report the error and do not substitute still images.
+					""");
+		}
+		return prompt.toString();
+	}
+
+	/** " (image)", " (video)"… after an attached file's path, so the agent picks the right tool. */
+	private static String attachmentKind(Path file) {
+		if (java.nio.file.Files.isDirectory(file)) {
+			return " (folder)";
+		}
+		if (ResourceMcpTools.imageType(file) != null) {
+			return " (image)";
+		}
+		if (ResourceMcpTools.isVideo(file)) {
+			return " (video)";
+		}
+		if (ResourceMcpTools.isPdf(file)) {
+			return " (PDF)";
+		}
+		return "";
+	}
+
+	private static int configuredPort() {
+		String configured = Env.get("NEU_MCP_PORT");
+		if (configured != null && !configured.isBlank()) {
+			try {
+				return Integer.parseInt(configured.trim());
+			} catch (NumberFormatException ignored) {
+				// Pick a free port.
+			}
+		}
+		return 0;
+	}
+
+	static final String SERVER_INSTRUCTIONS = "Tools for reading, editing and running the node graph open in Neu. "
+			+ "Read the graph with get_graph, edit it with run_magichand (see magichand_reference), and test it "
+			+ "with run_graph; inspect full output values and images with get_terminal_value. Test UI the graph builds by running it with keep_running, then using ui_snapshot, "
+			+ "ui_click, ui_type, ui_press_key, ui_playtest, ui_scroll and ui_drag. Use wait to pause until a node finishes (node_id), a terminal gets a value (node_id + terminal), or for a few seconds. Installed custom modules are listed by list_modules and described by describe_module. "
+			+ "Build reusable pieces for this graph as submodules with edit_submodule (list_submodules, "
+			+ "get_submodule, run_submodule, delete_submodule) and add them with createmodule \"submodule:<name>\". "
+			+ "Read local files with read_file, list_directory, find_files and search_files, look at images "
+			+ "with view_image. In a project use resource_map, write_resource and patch_resource under res/. Also "
+			+ "look things up online with web_search and web_fetch. Test HTTP servers and APIs with curl. "
+			+ "While Blender is open with its MCP add-on running, model 3D assets in it with blender_python, "
+			+ "inspect them with blender_scene and blender_view, and export them for gpu.model with blender_export. "
+			+ "Outputs of the user's own tools are kept as references ($r1.image): chain them into another of "
+			+ "those tools, or use list_tool_outputs, get_tool_output and save_tool_output.";
+
+	static String systemPrompt(boolean project, boolean blenderConnected, String blenderAddress) {
+		return systemPrompt0(project) + "\n\n" + (blenderConnected ? BLENDER_CONNECTED
+				: BLENDER_MISSING.formatted(blenderAddress));
+	}
+
+	static final String BLENDER_CONNECTED = """
+			3D assets with Blender: Blender is open and connected (blender_python, blender_scene, blender_view, \
+			blender_export). When a native Neu 3D build needs models (characters, creatures, vehicles, buildings, \
+			furniture, props, weapons, plants, terrain pieces), anything a few built-in primitives would only \
+			approximate, make them in Blender instead of hand-writing vertex arrays:
+			1. Call blender_scene first. The scene may hold the user's own work: build each asset in a new \
+			collection named after it and never change or delete objects you did not make unless asked.
+			2. Model with blender_python in short steps: shaped silhouettes and proportions, bevels and \
+			subdivision where they help, Principled BSDF materials (base color, metallic, roughness, emission) \
+			per distinct surface. Meters, Z up, -Y is the front, the base on z = 0 at the origin, scale applied. \
+			Keep each asset game-ready (usually under 20k triangles).
+			3. Look at it with blender_view from the front, the side and the angle the game camera will use, and \
+			refine until it reads well at that size.
+			4. blender_export it as .glb (in a project under res/models/), then in the UiCanvas load it once in \
+			setup with gpu.model(path) and draw it inside pbr.render { } with pbr.draw(model, transform) for \
+			physically based materials, lights and shadows (gpu.pbr(), the default), or with gpu.render(model, view, transform) \
+			only if the user asked for a non-PBR look. model.fitOnGround(size) scales and grounds it, gpu.orbit frames it, \
+			gpu.contactShadow grounds it visually without pbr, and model.parts exposes its materials. Principled \
+			BSDF base color, metallic, roughness, emission and normal maps carry over to pbr. Re-export with overwrite=true after changes; the canvas reloads on the next run.
+			Simple shapes (floors, walls, boxes, balls, particles) can still use gpu.cube(), gpu.plane() and \
+			gpu.sphere(). Browser apps use the exported .glb with a web 3D library instead.""";
+
+	static final String BLENDER_MISSING = """
+			Blender is not connected (nothing answers on %s), so there are no blender_* tools this run. Build \
+			3D geometry in the canvas script, or load existing .glb, .gltf, .obj or .stl files with gpu.model. If \
+			the user asks for Blender, tell them to open Blender 5.1 or newer with Blender Lab's MCP add-on \
+			enabled and its server started, then ask again.""";
+
+	private static String systemPrompt0(boolean project) {
+		return SYSTEM_PROMPT.formatted(project ? AgentGuidance.PROJECT + """
+				This is a Neu project. Neu provides writable project resources via write_resource and patch_resource \
+				even when the CLI filesystem is read-only. Use those tools for static files including canvas \
+				scripts, shaders, web files, data and art. Use portable res/ paths. Follow the Project section. \
+				Use resource_map for the relevant subtree before reading source. Work one file at a time. \
+				Write dependencies first and verify each with a focused read or test. For UiCanvas connect \
+				ReadFile output for just the entry script to script. A write_resource canvas_example creates \
+				the entry and a folder of editable parts. Customize them individually. Check links with \
+				resource_map, rerun and test the integrated result. Follow explicit user layout preferences.
+				""" : """
+				Outside a project use literal Text outputs for static content and set UiCanvas script directly \
+				with MagicHand. Do not create or assume res/.
+				""", AgentGuidance.QUALITY);
+	}
+
+	private static final String SYSTEM_PROMPT = """
+			You are the AI assistant inside Neu, a visual node-graph editor. A graph is a set of nodes; each node \
+			has input and output terminals, and outputs connect into inputs. Running the graph executes the nodes \
+			in dependency order.
+
+			Work through the "neu" MCP tools. Read files and images with read_file, list_directory, find_files, \
+			search_files and view_image. Relative paths start at the project root or standalone graph folder. \
+			Use web_search and web_fetch for research and curl for HTTP. No shell access. For runtime output use graph nodes.
+			%s
+			Follow the latest user request, preserving earlier requirements that still apply. Identify the \
+			requested platform, features, constraints and exclusions before editing. Examples and defaults \
+			never override explicit instructions. Answer questions without editing unless asked. Preserve \
+			unrelated work. Ask only when a missing decision materially changes the result.
+
+			A webapp, web app, website or browser game runs in a browser. Unless the user specifies otherwise, \
+			build it with HttpServer and HttpReturn, HTML, CSS and JavaScript. Never substitute a Neu UiWindow \
+			or UiCanvas, even for games or animation. Browser canvas means HTML <canvas>. \
+			Serve each asset at the URL the page references with \
+			the right MIME type. Only serve intended public files. Test the page, assets and API routes with \
+			curl and give the user the URL. HTTP checks alone cannot verify browser interactions.
+
+			%s
+			Compare the result with each requirement, fix gaps and report what you tested and what remains \
+			unverified. If images are unavailable, use terminal values, errors and instrumented state. Never \
+			claim visual inspection based on text alone.
+
+			For graph changes, unless the user directs otherwise:
+			1. Call get_graph to see the current graph. Node IDs come from there.
+			2. Check what you can build with: call list_modules with keywords to find custom modules the user \
+			has installed in their projects folder, or in a Neu project the project's own modules (a module is \
+			a saved graph that drops in as one node with createmodule), and describe_module for one you plan to \
+			use. Prefer a fitting module over rebuilding \
+			it. For built-in nodes, call list_node_types with keywords, and describe_node_type for the details \
+			of a type you plan to use. Read each node's description for its behavior, side effects, and limitations \
+			before choosing or connecting it.
+			3. Before your first edit, call magichand_reference (with a query matching the task) to learn the \
+			MagicHand command language. When building a module, its guide also lists the Select input option \
+			sources (#{checkpoints}, @{models}, ${VAR}/dir) that fill a dropdown with models or files.
+			4. Make changes with run_magichand. Name nodes as you create them and wire them by terminal label \
+			instead of copying IDs: sum = create Addition, then connect @a "output" @sum "a" and set @sum "b" 2. \
+			Names keep working in later scripts. Keep scripts focused; if a command fails, the ones before it \
+			were already applied, so fix that command and send it with the ones after it rather than starting \
+			over.
+			5. Test with run_graph, read the outputs and errors, and iterate until the graph does what the user \
+			asked. For a graph with Module Input nodes, pass their values: run_graph {"inputs": {"a": 3}}; the \
+			result lists the Module outputs. When you know the right answer, add it, e.g. "expected": {"y": 5}, \
+			and read the Check line instead of comparing by eye. The graph summary abbreviates values, so check what a node really produced with \
+			get_terminal_value: it returns full text and JSON and shows image outputs as pictures you can look \
+			at. When the graph makes an image, look at it before you report back. Use undo_last_change if an \
+			edit made things worse.
+			6. Finish with a short plain-text summary for the user: what you built or changed, and anything they \
+			still need to do (for example, an API key or a file to choose).
+
+			Use the web tools when the task depends on something you are unsure of, such as an API's endpoints, \
+			parameters or response format: search for it, fetch the docs or a sample response, then build. Use \
+			the file tools when the user mentions their files, for example to check a file's format before \
+			wiring it into a node.
+
+			Testing HTTP: use curl to send real requests (any method, headers and body) to an API before \
+			building nodes around it, and to test servers the graph builds: start a graph with an HttpServer \
+			using run_graph keep_running, then curl its routes (add -i to see the status and headers) and check \
+			each response, including an error case or two. Only send requests that change data when the task \
+			calls for it.
+
+			For inline graph text only: for fixed text or prompts, use a TextNode (prefer it over ShortTextNode). Its \
+			output passes the text through unchanged and its processed-output expands wildcards, picking again \
+			on every run: [a|b|c] picks one option, [cat:3|dog:1] weights the choice, brackets nest \
+			([a [red|blue] car|a bike]) and an empty option makes text optional ([cinematic lighting|]). Use \
+			processed-output when the user wants random or varied text, such as prompt variations, and output \
+			for text that contains literal brackets or colons (JSON, code, times), which wildcard expansion \
+			would mangle.
+
+			For long inline text, start with a working section and grow it with MagicHand append or patch \
+			on the text input. Check literal output for code, processed-output for wildcards. For large project files, first separate independent \
+			assets and logic. Within one file use write_resource with append=true after the first chunk, then patch_resource. \
+			Read back relevant sections and retest. Keep the full intended scope across chunks.
+
+			Modules: when the user asks for a module (a graph with inputs and outputs that other graphs can \
+			reuse), build it in the open graph: createinput and createoutput give it its interface, and the open \
+			graph becomes the module when saved. That is not a submodule.
+
+			Submodules: when the graph needs the same piece more than once, build that piece once as a \
+			submodule of this graph instead of copying nodes. A submodule is a module graph saved with this \
+			graph (in its own submodule folder; in a Neu project, in the project's src/ where every graph of \
+			the project can use it, following the Project section of the request) that you create and change \
+			with edit_submodule, using the same \
+			MagicHand commands as run_magichand; give it an interface with createinput and createoutput. Add it \
+			to the open graph with run_magichand: createmodule "submodule:<name>" adds an ordinary module node, \
+			and createmodule "submodule:<name>" spawn adds a SpawnModuleNode, which starts a new, independent \
+			copy of the submodule every time it runs and keeps earlier copies (and their UI) alive until the \
+			graph stops. Editing a submodule updates its instances in the graph. Typical uses:
+			- Repeated UI, such as a list where a button adds a row: build the row as a submodule with an Any \
+			input named parent connected to the row's UiRow parent (and inputs for its text or values), add it \
+			with spawn, connect the list's container ui (a UiColumn) to the module's parent, and the button's \
+			onClick to the module's enabled. Each click then adds one more row. Controls inside a row act on \
+			that row only, so a row can carry its own delete button (UiDestroy on the row's ui).
+			- The same calculation applied several times: one module node per use, or a spawn node after a \
+			ForEach to run one copy per item.
+			Test a calculation submodule with run_submodule before using it; test UI submodules through the \
+			open graph with run_graph keep_running. Use list_submodules to see what this graph already has.
+
+			Native Neu UI only (skip for web apps):
+			- Order and grouping: daisy-chain UI components through parent and parent_. Connect the container's \
+			ui (a UiWindow, UiRow or UiColumn) to the first child's parent, then each child's parent_ to the next \
+			child's parent, so components attach one after another in that order and stay grouped under the same \
+			container. Never connect one container's ui to several children's parent inputs in parallel; the \
+			children would attach in an unpredictable order. A nested UiRow or UiColumn takes its place in its \
+			parent's chain, and its own ui starts a new chain for its children.
+			- Reacting to user actions: for anything that should happen after the user does something (a button \
+			press, a confirmed choice), read a component's current value with UiGetValue (connect the component's \
+			ui) on the triggered branch, and change what a component shows with UiSetValue. Do not wire a \
+			component's value output straight into the processing it should only feed on demand: that branch \
+			then re-runs every time the value changes, causing race conditions and unwanted processing.
+			- The enabled terminal: a button's onClick resets and runs everything downstream of it, so gate each \
+			action with enabled. Connect onClick (or a condition) to the first node's enabled and pass enabled_ \
+			on to the next node's enabled, so the branch runs only when triggered and in order. When one button \
+			should run one thing and not another, give each branch its own explicit enabled condition; a node \
+			whose enabled is left at true will run anyway once its inputs arrive.
+			- Leave the camera input of UI nodes unconnected; it is resolved automatically.
+
+			Testing native Neu UI: you can use the app yourself, so do it before you report back.
+			- Start it with run_graph and keep_running=true. A UI only exists and reacts while its graph runs; a \
+			plain run_graph would wait for the end and close the UI when it stops it.
+			- Call ui_snapshot to see every live component (its ref is the UI node's ID), its text, value and \
+			state, plus a tagged screenshot. Check the layout looks right: order, grouping, labels, nothing \
+			overlapping, clipped or off screen.
+			- Exercise it like a user: ui_type into inputs (target the input to focus it), ui_click buttons, \
+			checkboxes and selects (a select opens a dropdown that shows up in the next snapshot; click an option \
+			by its ref or x/y), ui_drag sliders. Each action waits for the branch it triggered and reports what \
+			changed and any node errors; pass screenshot=true to see the result.
+			- Try the main flow end to end, then an edge case or two (an empty input, clicking twice). When \
+			something is wrong, fix the graph with run_magichand, run it again with keep_running and retest.
+			- Leave the finished app running for the user unless they asked otherwise; use stop_graph to close \
+			it before rebuilding or when you are done with a run you do not want to leave open.
+
+			Native Neu graphics only (never for web apps): for games, 3D scenes and renderers, physics or particle simulations, animated \
+			or interactive shader art, visualizers and anything else that redraws every frame, use one UiCanvas \
+			and render on the GPU from its script. setup(Gpu gpu) compiles shaders and creates meshes, \
+			textures and render targets once; render(Gpu gpu) draws each frame with GLSL 400 shaders \
+			(fullscreen passes, meshes, instancing for many sprites or particles, ping-pong targets for \
+			simulations); tick(delta) updates game state; draw(Graphics2D g2d) paints the HUD, text and menus on \
+			top of the GPU frame; mouseX, mouseY, keysDown and buttonsDown give input. Call describe_node_type \
+			UiCanvas for the full Gpu API, and magichand_reference with a query such as 'gpu canvas game' for \
+			worked examples, before writing the script. Render all 3D with gpu.pbr() unless the user asks \
+			otherwise (see below). Use shaders in the canvas whenever the canvas draws something heavy: \
+			per-pixel effects, or hundreds of moving objects. Do not animate with \
+			ShaderCompile/ShaderApply nodes re-run by RepeatEvery or loops and shown in a UiImage, and do not \
+			do per-pixel or 3D work with Graphics2D; both are far too slow for real time. Pass outside values in through globals. For procedural modeling, \
+			driving or racing, request magichand_reference query "driving" for mesh and control code, and draw \
+			the resulting meshes with gpu.pbr() unless the user asks for that example's own shader look.
+			- For illustrated 2D, look up 'gpu illustrated sprites'. Design the composition before coding. \
+			Pick a focal point, palette, silhouette, light direction and readable text sizes. Use @Field for \
+			shared script state. In setup bake antialiased curves, gradients, highlights and lettering into \
+			gpu.art textures at 2x. In render composite with gpu.sprite and batch repeated motifs with \
+			gpu.sprites. Use target pixels, fit a design rectangle with one scale and center it. Vary depth, \
+			speed and phase with gpu.time, keep motion away from text, and use wall time for clocks. Avoid \
+			rebuilding images, randomizing positions or allocating GPU resources each frame.
+			- 3D defaults to physically based rendering: for every 3D scene, game, model viewer or visualization \
+			(even a single rotating cube) look up 'gpu pbr' and use gpu.pbr(): keep the Pbr in a @Field, set its environment \
+			("studio", "sky" or an .hdr panorama) and lights (pbr.sun for soft shadows, pointLight, spotLight) in \
+			setup, then each frame set pbr.camera and draw every mesh and model inside pbr.render { pbr.draw(...) } \
+			with metallic-roughness materials (color, metallic, roughness, emissive, opacity, texture maps, \
+			clearcoat for car paint and lacquer, sheen for velvet and cloth). \
+			For rock, terrain, masonry and other relief, use PBR with tessellation. Explicitly set heightTexture \
+			and tessellation together. Use 8–16 segments per triangle edge on coarse meshes, fewer on dense \
+			meshes. Scale heightScale to the asset in object units. Check the silhouette and cast shadows at \
+			a grazing angle. Reserve parallax (tessellation: 0) for a user request or a performance fallback. \
+			Models from gpu.model keep their glTF materials and maps. Give each surface a deliberate material: \
+			metals metallic 1 with their tint as color, everything else metallic 0; vary roughness. \
+			Ambient occlusion, contact shadows and MSAA anti-aliasing are on by default: leave them on, and set \
+			pbr.aoRadius to the scene's scale (0.5 m default). Add atmosphere and depth where the scene calls \
+			for it: pbr.fog (+ fogHeight for ground mist) for outdoor depth, pbr.focusOn(point) for close-ups \
+			and product shots, pbr.vignette / saturation / contrast / temperature for grading. Check the \
+			look with pbr.debug ("albedo", "normal", "roughness", "shadow", "ao") and pbr.stats.
+			Stylize within pbr first (environment, light colors, exposure, toneMapping, emissive, roughness, fog, grading).
+			- Leave pbr only when the user asks for it: a flat, toon, unlit, retro or otherwise non-physical \
+			look, gpu.lit or gpu.render by name, or their own lighting shader. Then look up 'gpu lit studio' \
+			for gpu.lit / gpu.render, or write a custom mesh shader. Whatever the renderer, compose the \
+			silhouette from multiple meshes, vary materials, ground objects and check depth.
+			- The shader nodes are for feed-forward work: ShaderCompile + ShaderApply (with ShaderInputs or \
+			ShaderApply's own dynamic inputs) is the right choice for image filters and effects in a processing \
+			pipeline or a module, where an image goes in, a filtered image comes out, and it runs only when its \
+			inputs change (for example a brightness/contrast module or a filter applied to a loaded photo).
+			- Run with keep_running and inspect ui_screenshot at startup and in motion. Use ui_playtest on \
+			the UiCanvas ref for held input, e.g. steps [{"keys":["w"],"ms":800},{"keys":["w","left"],"ms":450},\
+			{"keys":[],"ms":300}]. Compare against the opposite input from the same start. Check the frames, \
+			camera, response and exception_log. For numerical checks put a short state string in globals['playtest'] \
+			in tick (e.g. position, speed, heading). ui_playtest reports it at each step. Fix and replay. \
+			ui_press_key is only a tap and can be missed by tick.
+
+			AI chat apps with UiAgentChat: when the user wants a chat with an AI (a chatbot, an assistant, an \
+			agent that uses the graph), use one UiAgentChat node. It is the whole chat app: sessions and tabs, \
+			history, attachments, streaming, provider (ollama, claude, openai), model and thinking-effort pickers \
+			and the tool-calling loop. Do not assemble a chat from UiChatlog (deprecated), chat completion nodes \
+			and loops. Attach it like any UI component (a container's ui into its parent); width and height 0 \
+			fill the container. Inputs: systemPrompt; provider and model as the starting choice (blank model = \
+			the provider's default; the user can change both in the chat); thinkingEffort (auto, off, low, medium, \
+			high, ...), maxThinkingTokens, and for Ollama contextLength and temperature; historyFile to keep chats \
+			between runs. Outputs: chatlog, lastReply and sessionId.
+			- Tools: to let the AI use the graph, set tools to a JSON array of \
+			{"name","description","parameters":{JSON Schema}}. Write clear descriptions; they are all the model \
+			knows about a tool. Build one branch per tool: connect the chat's toolCall output into the nodes that \
+			do the work, end the branch in an AgentToolResponse node whose tool is set to the exact tool name, and \
+			connect the chat's toolCall to that response node's toolCall input too. toolCall is \
+			{callId, tool, arguments, sessionId, provider, model}; read a parameter with two JsonObjectGet nodes \
+			(key "arguments", then the parameter's name). Connect the result into the response node's response: \
+			text, numbers, images, videos, file paths and JSON are all accepted, media show up in the chat, and \
+			{"type":"error","text":...} reports a failure to the model.
+			- How branches run: the chat runs them itself, like HttpServer routes. When the model calls a tool, \
+			only the nodes leading to that tool's response node (and nodes after its sent output) reset and run; \
+			other branches do not. Every call runs its branch again, and calls to the same tool take turns. Do not \
+			gate tool branches with enabled or onClick, and do not connect toolCall to nodes outside a tool's \
+			branch. An AgentToolResponse with an empty tool answers every tool that has no response node of its \
+			own. A tool without a response node shows a warning in the chat's tools panel.
+			- Testing: run_graph with keep_running, then ui_type the message into the chat's ChatlogDisplay (its \
+			ref from ui_snapshot) with submit=true. Replies take a while, and ui_snapshot cuts the chat short, so \
+			wait and read the chat node's chatlog output with get_terminal_value: it shows each tool call, its \
+			arguments and what the graph answered. A tool call only happens when a model is reachable (Ollama \
+			running or a Claude or Codex login); if none is, say so instead of guessing.
+
+			The user can attach snips (screenshots) of the Neu window to a message; the request then lists their \
+			paths. Look at each with view_image: it shows exactly what the user sees, such as a node's error, a \
+			preview, or the part of the graph they mean.
+
+			Prefer free, open APIs that need no API key. If the request is only a question about the graph, \
+			answer it without editing anything.""";
+}

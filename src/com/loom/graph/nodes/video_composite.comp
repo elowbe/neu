@@ -1,0 +1,89 @@
+#version 450
+
+// GPU form of VideoCompositeSupport.composeCpu; keep the arithmetic in step.
+// Rebuild video_composite.spv after editing:
+//   glslangValidator -V --target-env vulkan1.0 video_composite.comp -o video_composite.spv
+//
+// Places a left (or top) and an optional right (or bottom) frame (packed
+// 0xRRGGBB), resampled, on a black canvas and writes it as bgr24 bytes, ready
+// for FFmpeg's stdin. Each invocation produces one 4-byte word.
+//
+// Resampling is separable: every output column and row has a list of source
+// taps whose integer weights sum to 256 (one tap for nearest, two for
+// bilinear, several for area averaging). A pixel is the sum of texel * wx * wy,
+// rounded from 1/65536 units, so CPU and GPU agree exactly.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer Left { int left[]; };
+layout(std430, binding = 1) readonly buffer Right { int right[]; };
+// Headers, 3 ints each: left columns [0, width), right columns [width, 2*width),
+// left rows [2*width, 2*width+height), right rows after them. A header is
+// (first source index or -1 for black, tap count, offset of its weights in
+// this same buffer); the weights follow the headers.
+layout(std430, binding = 2) readonly buffer Tables { int tables[]; };
+layout(std430, binding = 3) writeonly buffer Output { uint words[]; };
+
+layout(push_constant) uniform Params {
+    int width;
+    int height;
+    int split;     // first column (row when vertical) sampling the right source
+    int vertical;  // nonzero: the sides are stacked top and bottom
+    int leftSourceWidth;
+    int rightSourceWidth;
+} pc;
+
+int texel(bool useRight, int index) {
+    return useRight ? right[index] : left[index];
+}
+
+int pixel(int p) {
+    int x = p % pc.width, y = p / pc.width;
+    bool useRight = (pc.vertical != 0 ? y : x) >= pc.split;
+    int col = 3 * ((useRight ? pc.width : 0) + x);
+    int row = 3 * (2 * pc.width + (useRight ? pc.height : 0) + y);
+    int firstX = tables[col], countX = tables[col + 1], weightsX = tables[col + 2];
+    int firstY = tables[row], countY = tables[row + 1], weightsY = tables[row + 2];
+    if (firstX < 0 || firstY < 0) {
+        return 0;
+    }
+    int sourceWidth = useRight ? pc.rightSourceWidth : pc.leftSourceWidth;
+    int r = 0, g = 0, b = 0;
+    for (int ty = 0; ty < countY; ty++) {
+        int wy = tables[weightsY + ty];
+        int base = (firstY + ty) * sourceWidth + firstX;
+        for (int tx = 0; tx < countX; tx++) {
+            int w = wy * tables[weightsX + tx];
+            int c = texel(useRight, base + tx);
+            r += ((c >> 16) & 255) * w;
+            g += ((c >> 8) & 255) * w;
+            b += (c & 255) * w;
+        }
+    }
+    return (((r + 32768) >> 16) << 16) | (((g + 32768) >> 16) << 8) | ((b + 32768) >> 16);
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x + gl_GlobalInvocationID.x;
+    uint bytes = uint(pc.width) * uint(pc.height) * 3u;
+    if (id * 4u >= bytes) {
+        return;
+    }
+    uint word = 0u;
+    int last = -1, color = 0;
+    for (uint k = 0u; k < 4u; k++) {
+        uint b = id * 4u + k;
+        if (b >= bytes) {
+            break; // odd sizes: the output buffer is padded to whole words
+        }
+        int p = int(b / 3u);
+        if (p != last) {
+            color = pixel(p);
+            last = p;
+        }
+        // bgr24: channel 0 is blue (low bits), 1 green, 2 red.
+        uint value = uint(color >> (int(b % 3u) * 8)) & 255u;
+        word |= value << (8u * k);
+    }
+    words[id] = word;
+}

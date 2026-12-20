@@ -1,0 +1,131 @@
+{"nodes": [
+  {
+    "attributes": [
+      {
+        "connected": {
+          "label": "",
+          "nodeID": 0
+        },
+        "label": "enabled",
+        "ioState": "input",
+        "type": "java.lang.Boolean",
+        "required": true
+      },
+      {
+        "label": "enabled_",
+        "ioState": "output",
+        "type": "java.lang.Boolean",
+        "required": true
+      },
+      {
+        "connected": {
+          "label": "",
+          "nodeID": 0
+        },
+        "label": "sync",
+        "ioState": "input",
+        "type": "java.lang.Object",
+        "required": false
+      },
+      {
+        "label": "_sync",
+        "ioState": "output",
+        "type": "java.lang.Object",
+        "required": false
+      },
+      {
+        "label": "error",
+        "ioState": "output",
+        "type": "java.lang.Object",
+        "required": false
+      },
+      {
+        "label": "output",
+        "ioState": "output",
+        "type": "java.lang.String",
+        "required": false
+      },
+      {
+        "label": "processed-output",
+        "ioState": "output",
+        "type": "java.lang.String",
+        "required": false
+      },
+      {
+        "connected": {
+          "label": "",
+          "nodeID": 0
+        },
+        "label": "input",
+        "ioState": "input",
+        "type": "java.lang.String",
+        "required": false
+      }
+    ],
+    "id": 262144,
+    "class": "com.loom.graph.nodes.TextNode",
+    "properties": {
+      "quick_input": "Hello from Neu",
+      "x": -230,
+      "y": -55
+    }
+  },
+  {
+    "attributes": [
+      {
+        "connected": {
+          "label": "",
+          "nodeID": 0
+        },
+        "label": "enabled",
+        "ioState": "input",
+        "type": "java.lang.Boolean",
+        "required": true
+      },
+      {
+        "label": "enabled_",
+        "ioState": "output",
+        "type": "java.lang.Boolean",
+        "required": true
+      },
+      {
+        "connected": {
+          "label": "",
+          "nodeID": 0
+        },
+        "label": "sync",
+        "ioState": "input",
+        "type": "java.lang.Object",
+        "required": false
+      },
+      {
+        "label": "_sync",
+        "ioState": "output",
+        "type": "java.lang.Object",
+        "required": false
+      },
+      {
+        "label": "error",
+        "ioState": "output",
+        "type": "java.lang.Object",
+        "required": false
+      },
+      {
+        "connected": {
+          "label": "output",
+          "nodeID": 262144
+        },
+        "label": "input",
+        "ioState": "input",
+        "type": "java.lang.Object",
+        "required": true
+      }
+    ],
+    "id": 327681,
+    "class": "com.loom.graph.nodes.ConsoleNode",
+    "properties": {
+      "x": 160,
+      "y": -55
+    }
+  }
+]}
