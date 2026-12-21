@@ -1306,7 +1306,11 @@ public final class NeuMcpTools {
 				return false;
 			}
 			long now = System.currentTimeMillis();
-			if (now - lastChange >= quietMs) {
+			// A canvas stays "calculating" both while compiling its script and
+			// after opening. Only the latter is ready to receive playtest input.
+			if (now - lastChange >= quietMs && graph.getNodeList().stream().noneMatch(node ->
+					node instanceof UiCanvasNode canvas && canvas.calculating && !canvas.complete
+							&& canvas.getUIOutput() == null)) {
 				return true;
 			}
 			if (now >= deadline) {

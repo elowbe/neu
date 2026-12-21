@@ -55,10 +55,11 @@ class PackagedNeuIT {
 			assertNotNull(graph.getEntry("groovy/lang/GroovyShell.class"));
 			assertNotNull(graph.getEntry("io/github/classgraph/ClassGraph.class"));
 			assertNull(graph.getEntry("com/neoloom/main/Neu.class"));
+			assertTrue(graph.stream().noneMatch(entry -> entry.getName().startsWith("com/neoloom/update/")));
 			assertNull(graph.getEntry("benchmarks.json"));
 		}
 		run(work, "-jar", "export.jar");
-		// The exported app should use its build's data folder, even when NEU_HOME points elsewhere.
+		// The exported app should use its build's data folder, even when OTHER_APP_HOME points elsewhere.
 		assertTrue(Files.isRegularFile(root.resolve("settings.json")));
 		assertFalse(Files.exists(work.resolve("other-distribution")));
 		String output = Files.readString(work.resolve("child.log"));
@@ -105,7 +106,7 @@ class PackagedNeuIT {
 		env.put("APPDATA", work.toString());
 		env.put("XDG_DATA_HOME", work.toString());
 		env.remove(NeuDistribution.NAME.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]+", "_") + "_HOME");
-		env.put("NEU_HOME", work.resolve("other-distribution").toString());
+		env.put("OTHER_APP_HOME", work.resolve("other-distribution").toString());
 		command.command().addAll(java.util.List.of(args));
 		Process child = command.directory(work.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
 		try {

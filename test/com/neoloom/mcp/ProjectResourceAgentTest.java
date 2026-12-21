@@ -165,7 +165,8 @@ public final class ProjectResourceAgentTest {
 		Thread loop = UiMcpToolsTest.startLoop(panel);
 		JSONObject run = new JSONObject().put("keep_running", true).put("timeout_seconds", 4);
 		try {
-			check(call(client, "run_graph", run).contains("ui_playtest"), "No playtest hint");
+			String report = call(client, "run_graph", run);
+			check(report.contains("ui_playtest"), "No playtest hint. " + report);
 			check(script.equals(canvas.getAttribute("script").getValue()), "Resource did not reach script");
 			JSONObject save = new JSONObject().put("path", "res/canvas/saved.groovy")
 					.put("from_terminal", new JSONObject().put("node_id", canvas.getID()).put("terminal", "script"));

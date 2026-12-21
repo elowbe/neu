@@ -20,12 +20,26 @@ import org.json.JSONObject;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.main.AppDirs;
 import com.jinteractive.main.GraphicsPanel;
+import com.loom.graph.Graph;
+import com.loom.graph.nodes.UiCanvasNode;
 import com.neoloom.main.MagicHand;
 import com.neoloom.main.NeuGraph;
 import com.neoloom.mcp.McpClient.CallResult;
 
 /** Drives the Neu MCP tools end to end over HTTP against a headless graph. */
 public final class NeuMcpToolsTest {
+
+	@Test
+	void compilingCanvasIsNotReadyForPlaytesting() throws InterruptedException {
+		Graph graph = new Graph();
+		UiCanvasNode canvas = new UiCanvasNode(graph);
+		graph.isRunning = true;
+		canvas.calculating = true;
+		check(!NeuMcpTools.waitForQuiet(graph, 0, 0, () -> false), "Still compiling the canvas");
+		canvas.calculating = false;
+		canvas.complete = true;
+		check(NeuMcpTools.waitForQuiet(graph, 0, 0, () -> false), "Finished nodes must not block readiness");
+	}
 
 	@Test
 	void regression() throws Exception {

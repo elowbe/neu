@@ -24,12 +24,12 @@ public final class NeuDistribution {
 		}
 		String name = metadata.getProperty("name", "").strip();
 		// A checkout opened directly in an IDE can have unfiltered Maven resources.
-		NAME = name.isEmpty() || name.contains("${") ? "Neu Community" : name;
+		NAME = name.isEmpty() || name.contains("${") ? "Neu" : name;
 		if (NAME.equals(".") || NAME.equals("..") || NAME.matches(".*[/\\\\:].*")) {
 			throw new IllegalArgumentException("Use a single folder name for the Maven project name");
 		}
 		String prefix = metadata.getProperty("packagePrefix", "").strip();
-		PACKAGE_PREFIX = prefix.isEmpty() || prefix.contains("${") ? "com.neoloom.neu-community" : prefix;
+		PACKAGE_PREFIX = prefix.isEmpty() || prefix.contains("${") ? "com.neoloom.neu" : prefix;
 		String version = metadata.getProperty("version", "").strip();
 		VERSION = version.isEmpty() || version.contains("${") ? "development" : version;
 	}

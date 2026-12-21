@@ -20,7 +20,7 @@ class ToolCatalogTest {
 		try {
 			NeuFiles.init();
 			NeuFiles.createStandardFolders();
-			Files.writeString(NeuFiles.file("cache", "community-center", "catalog.json").toPath(), """
+			Files.writeString(NeuFiles.file("cache", "catalog.json").toPath(), """
 					{"items":[{"category":"TOOL","baseName":"Remote","fileName":"Remote.neu",
 					"downloadUrl":"https://example.invalid/Remote.neu"}]}
 					""");

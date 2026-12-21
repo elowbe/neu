@@ -44,6 +44,7 @@ import java.util.function.Consumer;
 import javax.imageio.ImageIO;
 import com.neoloom.gui.NeuFileChooser;
 import com.neoloom.gui.NeuModal;
+import com.neoloom.update.NeuUpdates;
 import javax.swing.SwingUtilities;
 
 import org.json.JSONArray;
@@ -166,6 +167,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 	public static NeuGraph mainNodeGraph;
 	public SpotlightDisplay spotlight;
 	private SettingsDisplay settingsDisplay;
+	private NeuUpdates updates;
 	private BenchmarkDisplay benchmarkDisplay;
 	private final java.util.concurrent.atomic.AtomicBoolean benchmarkReplayRunning = new java.util.concurrent.atomic.AtomicBoolean();
 	private BuildDisplay buildDisplay;
@@ -287,6 +289,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		}
 		Console.log("Created Window");
 
+		neoLoom.updates.start();
 		neoLoom.gameloop();
 		Console.log("Done initializing");
 	}
@@ -451,14 +454,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		tabMenu.onStop = this::stopGraph;
 		new SystemStatusDisplay(this, tabMenu);
 
-		MenuButtonDisplay neoBtn = new MenuButtonDisplay(toolMenu, "neu [" + version + "]") {
-			@Override
-			public void tick(float delta) {
-				// TODO Auto-generated method stub
-				super.tick(delta);
-				label = "neu [" + version + "]";
-			}
-		};
+		new MenuButtonDisplay(toolMenu, NeuDistribution.NAME + " [" + NeuUpdates.displayVersion() + "]");
 		MenuButtonDisplay openBtn = new MenuButtonDisplay(toolMenu, "File");
 		MenuButtonDisplay projectBtn = new MenuButtonDisplay(toolMenu, "Project");
 		MenuButtonDisplay editBtn = new MenuButtonDisplay(toolMenu, "Edit");
@@ -637,13 +633,15 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		};
 
 		MenuButtonOptionsDisplay helpMenu = new MenuButtonOptionsDisplay(helpBtn,
-				new String[] { "Take the Clovis Tour", "Tutorials...", "", "About" }, null);
+				new String[] { "Take the Clovis Tour", "Tutorials...", "", "Check for Updates", "Update Settings...", "", "About" }, null);
 		helpMenu.callback = new OptionalCallback() {
 			@Override
 			public void act(String option) {
 				switch (option.toLowerCase(java.util.Locale.ROOT)) {
 				case "take the clovis tour" -> tutorialManager.startTour();
 				case "tutorials..." -> tutorialManager.showCatalog();
+				case "check for updates" -> updates.check(true);
+				case "update settings..." -> updates.settings();
 				case "about" -> about();
 				}
 			}
@@ -1918,6 +1916,8 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		Settings.init();
 		configureNeuFonts();
 		JSONObject settings = readSettingsFile();
+		updates = new NeuUpdates(this, settings, () -> !isUnsaved && openedGraphs.stream()
+				.noneMatch(graph -> graph.isUnsaved() || graph.executionInFlight()));
 		developerModeEnabled = settings.optBoolean(DEVELOPER_MODE_SETTING, false);
 		setMaxFrameRate(settings.optInt(MAX_FRAME_RATE_SETTING, DEFAULT_MAX_FRAME_RATE));
 	}
@@ -5191,6 +5191,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 
 	@Override
 	public void destroy() {
+		if (updates != null) updates.close();
 		ProjectSession session = projectSession;
 		if (session != null) {
 			session.close();

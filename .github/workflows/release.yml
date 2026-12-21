@@ -1,0 +1,132 @@
+name: Neu releases
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Stable (major release from pom.xml) or nightly preview
+        type: choice
+        required: true
+        default: stable
+        options: [stable, nightly]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neu-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      channel: ${{ steps.plan.outputs.channel }}
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        name: Choose the tag and check the version
+        env:
+          CHANNEL: ${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
+        run: python3 scripts/release.py plan "$CHANNEL" | tee -a "$GITHUB_OUTPUT"
+        shell: bash
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Install media test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: mvn -B -ntp clean verify
+
+  package:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: windows-2025, target: windows-x64 }
+          - { runner: macos-15, target: macos-arm64 }
+          - { runner: macos-15-intel, target: macos-x64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Build native desktop ZIP
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.verify.outputs.channel }}
+          BUILD: ${{ needs.verify.outputs.build }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mvn -B -ntp -DskipTests "-Dneu.repository=$GITHUB_REPOSITORY" \
+            "-Dneu.channel=$CHANNEL" "-Dneu.build=$BUILD" clean package
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python scripts/release.py package "$TARGET"
+          else
+            python3 scripts/release.py package "$TARGET"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: neu-${{ matrix.target }}
+          path: target/release/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  publish:
+    needs: [verify, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: neu-*
+          merge-multiple: true
+          path: release
+      - name: Publish the complete release
+        working-directory: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.verify.outputs.channel }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          BUILD: ${{ needs.verify.outputs.build }}
+        run: |
+          files=()
+          for platform in macos-arm64 macos-x64 windows-x64 linux-x64; do
+            file="Neu-$VERSION-$BUILD-$platform.zip"
+            unzip -tq "$file"
+            files+=("$file")
+          done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          if [[ "$CHANNEL" == nightly ]]; then
+            args=(--prerelease --latest=false --title "Neu nightly $BUILD" --notes "Preview of Neu $VERSION at $GITHUB_SHA.")
+          else
+            args=(--latest --title "Neu $VERSION" --generate-notes)
+          fi
+          gh release create "$TAG" "${files[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" "${args[@]}"

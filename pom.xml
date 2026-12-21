@@ -4,9 +4,9 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.neoloom</groupId>
-    <artifactId>neu-community</artifactId>
-    <version>1.0.1</version>
-    <name>Neu Community</name>
+    <artifactId>neu</artifactId>
+    <version>1.0.2</version>
+    <name>Neu</name>
     <licenses>
         <license>
             <name>MIT License</name>
@@ -23,6 +23,10 @@
         <javacpp.version>1.5.11</javacpp.version>
         <ffmpeg.version>7.1-${javacpp.version}</ffmpeg.version>
         <opencv.version>4.10.0-${javacpp.version}</opencv.version>
+        <!-- Only the release workflow opts desktop images in to GitHub updates. -->
+        <neu.repository/>
+        <neu.build/>
+        <neu.channel/>
         <testJvmArgs/>
         <excludedTests>external</excludedTests>
         <javacpp.platform>linux-x86_64</javacpp.platform>

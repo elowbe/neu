@@ -21,6 +21,7 @@ import com.jinteractive.gui.Display;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.math.Vector2D;
 import com.loom.NeuDistribution;
+import com.neoloom.update.NeuUpdates;
 import com.neoloom.main.Neu;
 
 /**
@@ -56,7 +57,7 @@ public final class AboutDisplay extends Display implements KeyListener {
 	public AboutDisplay(Neu owner) {
 		super(owner, owner.getCamera(4), new Box(0, 0, WIDTH, HEIGHT));
 		this.owner = owner;
-		this.details = List.of(new String[] { "Version", Neu.version },
+		this.details = List.of(new String[] { "Version", NeuUpdates.versionDetails() },
 				new String[] { "System", System.getProperty("os.name", "unknown") + " "
 						+ System.getProperty("os.version", "") + "  •  " + System.getProperty("os.arch", "") });
 		focusable = true;
@@ -170,7 +171,7 @@ public final class AboutDisplay extends Display implements KeyListener {
 			g.draw(new RoundRectangle2D.Float(iconX + 0.5f, iconY + 0.5f, ICON_SIZE - 1, ICON_SIZE - 1, 36, 36));
 
 			int textX = iconX + ICON_SIZE + 22;
-			int versionX = NeuUI.pill(g, "v" + Neu.version, WIDTH - PADDING, iconY + 24, accent);
+			int versionX = NeuUI.pill(g, "v" + NeuUpdates.displayVersion(), WIDTH - PADDING, iconY + 24, accent);
 			g.setFont(Neu.font_bold.deriveFont(30f));
 			g.setColor(NeuUI.TEXT);
 			g.drawString(clipText(g.getFontMetrics(), NeuDistribution.NAME, versionX - textX - 12), textX, iconY + 34);
@@ -267,7 +268,7 @@ public final class AboutDisplay extends Display implements KeyListener {
 	}
 
 	private void copyInfo() {
-		StringBuilder info = new StringBuilder(NeuDistribution.NAME).append(" v").append(Neu.version);
+		StringBuilder info = new StringBuilder(NeuDistribution.NAME).append(" v").append(NeuUpdates.displayVersion());
 		for (String[] row : details) {
 			info.append('\n').append(row[0]).append(": ").append(row[1].trim());
 		}
