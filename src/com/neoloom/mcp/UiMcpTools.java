@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
@@ -98,6 +99,8 @@ public final class UiMcpTools {
 				+ "when offset is true.";
 		String waitHelp = "After the action, wait up to this many seconds for the graph to go quiet (branches the "
 				+ "action triggered to finish) before reporting (default " + DEFAULT_WAIT_SECONDS + ").";
+		String captureHelp = "Ref of the window or component to capture from ui_snapshot. Defaults to the "
+				+ "graph's only visible top-level window.";
 		String shotHelp = "Also return a screenshot of the UI after the action (default false).";
 
 		server.addTool(new Tool("ui_snapshot", "Look at the graph's UI",
@@ -120,10 +123,24 @@ public final class UiMcpTools {
 						+ "captures the graph's only top-level window; when there are several, pass the ref of "
 						+ "the one you want (see ui_snapshot).",
 				schema(new JSONObject()
-						.put("target", prop("string", "Ref of the window or component to capture, e.g. the "
-								+ "UiWindow node's ID."))
+						.put("target", prop("string", captureHelp))
 						.put("annotate", prop("boolean", "Draw ref tags and outlines on it (default false)."))),
-				readOnly(), this::windowScreenshot));
+				readOnly(), (args, context) -> captureWindow(args, context, false)));
+
+		server.addTool(new Tool("ui_record_video", "Record a short video of the graph's UI",
+				"Records motion in a running graph (run_graph with keep_running=true). Captures the same visible "
+						+ "area as ui_screenshot. Returns a local silent MP4 path and chronological preview frames. "
+						+ "Requires FFmpeg with libx264 and ffprobe.",
+				schema(new JSONObject()
+						.put("target", prop("string", captureHelp))
+						.put("duration_seconds", prop("integer", "Seconds to record (default 3).")
+								.put("minimum", 1).put("maximum", UiVideoRecorder.MAX_SECONDS))
+						.put("fps", prop("integer", "Frames per second (default 12).")
+								.put("minimum", 2).put("maximum", UiVideoRecorder.MAX_FPS))
+						.put("annotate", prop("boolean", "Draw ref tags and outlines (default false)."))),
+				new JSONObject().put("readOnlyHint", false).put("destructiveHint", false)
+						.put("idempotentHint", false).put("openWorldHint", false),
+				(args, context) -> captureWindow(args, context, true)));
 
 		server.addTool(new Tool("ui_click", "Click the graph's UI",
 				"Moves the mouse onto a UI component and clicks it, the way the user would, then waits for what "
@@ -231,7 +248,7 @@ public final class UiMcpTools {
 		return inspectedFrame(graph.graph, out.toString().trim(), shot);
 	}
 
-	private ToolResult windowScreenshot(JSONObject arguments, CallContext context) throws Exception {
+	private ToolResult captureWindow(JSONObject arguments, CallContext context, boolean video) throws Exception {
 		NeuGraph graph = requireGraph(context);
 		List<Element> elements = elements(graph.graph);
 		GraphicsPanel panel = panel(elements);
@@ -260,22 +277,61 @@ public final class UiMcpTools {
 			return ToolResult.error("Component " + element.ref + " is hidden or has no size, so there is nothing "
 					+ "to capture.");
 		}
-		List<Element> inside = elements.stream().filter(e -> e == element || within(e.display, element.display))
-				.toList();
+		boolean annotate = arguments.optBoolean("annotate", false);
+		if (video) {
+			return recordVideo(graph.graph, panel, element, annotate, arguments, context);
+		}
 		Shot shot;
 		try {
-			shot = screenshot(panel, inside, arguments.optBoolean("annotate", false), false, element.screen);
+			shot = screenshot(panel, inside(elements, element), annotate, false, element.screen);
 		} catch (IllegalArgumentException e) {
 			return ToolResult.error(e.getMessage());
 		}
 		return inspectedFrame(graph.graph, element.line().strip() + "\n" + shot.caption(), shot);
 	}
 
+	private static List<Element> inside(List<Element> elements, Element target) {
+		return elements.stream().filter(e -> within(e.display, target.display)).toList();
+	}
+
+	private ToolResult recordVideo(Graph graph, GraphicsPanel panel, Element target, boolean annotate,
+			JSONObject arguments, CallContext context) throws Exception {
+		int seconds = arguments.optBigDecimal("duration_seconds", BigDecimal.valueOf(3)).intValueExact();
+		int fps = arguments.optBigDecimal("fps", BigDecimal.valueOf(12)).intValueExact();
+		Runnable check = () -> {
+			ensureNotCancelled(context);
+			if (!graph.isRunning || target.display.isDestroyed() || !target.display.isEffectivelyVisible()) {
+				throw new IllegalStateException("Recording target stopped or disappeared. Check ui_snapshot.");
+			}
+		};
+		UiVideoRecorder recorder = new UiVideoRecorder(seconds, fps, check, () -> onEdt(() -> {
+			check.run();
+			Rectangle crop = screenBounds(target.display)
+					.intersection(new Rectangle(0, 0, panel.getWidth(), panel.getHeight()));
+			BufferedImage frame = paintCrop(panel, crop);
+			if (annotate) {
+				Graphics2D g = frame.createGraphics();
+				try {
+					annotate(g, inside(elements(graph), target), crop, 1);
+				} finally {
+					g.dispose();
+				}
+			}
+			return frame;
+		}));
+		UiVideoRecorder.Clip clip = recorder.record();
+		String caption = target.line().strip() + "\n" + clip.description() + nodeErrors(graph);
+		return ToolResult.images(caption, clip.previews(), false);
+	}
+
 	/** Rendering a frame may itself expose a script or shader failure. */
 	private static ToolResult inspectedFrame(Graph graph, String caption, Shot shot) {
+		return ToolResult.image(caption + nodeErrors(graph), shot.png(), "image/png");
+	}
+
+	private static String nodeErrors(Graph graph) {
 		List<String> errors = NeuMcpTools.collectErrors(graph);
-		String note = errors.isEmpty() ? "" : "\nNode errors:\n" + String.join("\n", errors);
-		return ToolResult.image(caption + note, shot.png(), "image/png");
+		return errors.isEmpty() ? "" : "\nNode errors:\n" + String.join("\n", errors);
 	}
 
 	private ToolResult click(JSONObject arguments, CallContext context) throws Exception {
@@ -1169,18 +1225,21 @@ public final class UiMcpTools {
 	/** Paint only the requested area. Encode after releasing keys so compression does not extend a hold. */
 	private static BufferedImage capturePanel(GraphicsPanel panel, Rectangle area) throws Exception {
 		Rectangle crop = area.intersection(new Rectangle(0, 0, panel.getWidth(), panel.getHeight()));
+		return onEdt(() -> paintCrop(panel, crop));
+	}
+
+	/** Called on the event thread with the visible part of the target. */
+	private static BufferedImage paintCrop(GraphicsPanel panel, Rectangle crop) {
 		if (crop.isEmpty()) throw new IllegalArgumentException("Canvas is outside the visible area.");
-		return onEdt(() -> {
-			BufferedImage image = new BufferedImage(crop.width, crop.height, BufferedImage.TYPE_INT_RGB);
-			Graphics2D g = image.createGraphics();
-			try {
-				g.translate(-crop.x, -crop.y);
-				panel.paint(g);
-			} finally {
-				g.dispose();
-			}
-			return image;
-		});
+		BufferedImage image = new BufferedImage(crop.width, crop.height, BufferedImage.TYPE_INT_RGB);
+		Graphics2D g = image.createGraphics();
+		try {
+			g.translate(-crop.x, -crop.y);
+			panel.paint(g);
+		} finally {
+			g.dispose();
+		}
+		return image;
 	}
 
 	private record Shot(byte[] png, String caption) {

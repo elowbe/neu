@@ -2,6 +2,7 @@ package com.neoloom.main;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.UUID;
 
 import org.json.JSONObject;
 
@@ -28,35 +29,62 @@ public class NeuGraph extends NodeGraph {
 	public float cameraZoom = .4f;
 	private BuildProfile buildProfile = BuildProfile.defaults();
 	
-	private volatile long savedStateFingerprint;
-	private volatile long savedBuildProfileFingerprint;
-	private volatile boolean savedStateKnown;
+	// Stable across recovery, even for two untitled tabs with identical contents.
+	final UUID tabId;
+	record Revision(long nodes, long profile) {}
+	private volatile Revision savedRevision;
+	String diskHash;
 	private final GraphHistory history = new GraphHistory(this);
 
 	public NeuGraph() {
-		graph = new Graph();
-		markSaved();
-		
+		this(UUID.randomUUID());
 	}
 
-	@Override
-	public void destroy() {
-		// TODO Auto-generated method stub
-		super.destroy();
-		
+	NeuGraph(UUID tabId) {
+		this.tabId = tabId;
+		graph = new Graph();
+		markSaved();
+	}
+
+	Revision revision() {
+		return new Revision(GraphStateFingerprint.compute(graph), buildProfile.fingerprint());
+	}
+
+	boolean isUnsaved(Revision revision) {
+		return !revision.equals(savedRevision);
 	}
 
 	public boolean isUnsaved() {
-		return !savedStateKnown || GraphStateFingerprint.compute(graph) != savedStateFingerprint
-				|| buildProfile.fingerprint() != savedBuildProfileFingerprint;
+		return isUnsaved(revision());
 	}
 
 	/** Updates the cheap comparison baseline after a successful open or save. */
 	public void markSaved() {
-		savedStateFingerprint = GraphStateFingerprint.compute(graph);
-		savedBuildProfileFingerprint = buildProfile.fingerprint();
-		savedStateKnown = true;
+		savedRevision = revision();
 		changed = false;
+	}
+
+	void markWritten(Revision written, String content) {
+		savedRevision = written;
+		diskHash = NeuFiles.sha256(content);
+		changed = false;
+	}
+
+	/** Initialize controls before taking the baseline. They normalize coordinates and quick values. */
+	void openDocument(GraphicsPanel panel, File source, String content, boolean recovered) {
+		file = source;
+		JSONObject document = new JSONObject(content);
+		loadDocument(document);
+		if (recovered && graph.getNodeList().size() != document.getJSONArray("nodes").length()) {
+			throw new IllegalStateException("Some recovered nodes could not be loaded.");
+		}
+		update(panel, 0f);
+		if (recovered) {
+			// Even deleting the last node from a file must survive as an unsaved edit.
+			savedRevision = null;
+		} else {
+			markWritten(revision(), content);
+		}
 	}
 
 	public BuildProfile getBuildProfile() {
@@ -105,10 +133,8 @@ public class NeuGraph extends NodeGraph {
 		return ModelTrust.scope(projectRoot == null ? null : projectRoot.toPath(), graphId, reviewer);
 	}
 
-	public void execute() {
-		if (graph == null)
-			return;
-		if (graph.isRunning) {
+	public synchronized void execute() {
+		if (isDestroyed() || graph == null || executionInFlight()) {
 			return;
 		}
 		graph.reset();
@@ -117,6 +143,14 @@ public class NeuGraph extends NodeGraph {
 		Thread runner = new Thread(graph::execute, "Neu graph");
 		executionThread = runner;
 		runner.start();
+	}
+
+	@Override
+	public synchronized void destroy() {
+		// A newly launched runner may not have set graph.isRunning yet.
+		if (executionThread != null) executionThread.interrupt();
+		if (graph != null) graph.stop();
+		super.destroy();
 	}
 
 	/** Graph.stop clears isRunning immediately, before the execution loop has actually returned. */

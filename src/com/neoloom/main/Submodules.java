@@ -5,16 +5,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.UUID;
-import java.util.WeakHashMap;
 import java.util.stream.Stream;
 
 import com.jinteractive.main.Console;
@@ -52,9 +45,6 @@ public final class Submodules {
 	private static final String SOURCE_FILE = "source.txt";
 	private static final String UNSAVED = "unsaved";
 
-	/** Folder keys for graphs that have no file yet, stable while the tab is open. */
-	private static final Map<NeuGraph, String> unsavedKeys = Collections.synchronizedMap(new WeakHashMap<>());
-
 	private Submodules() {
 	}
 
@@ -90,9 +80,11 @@ public final class Submodules {
 		if (graph.file != null) {
 			return new File(NeuFiles.submodules(), key(graph.file));
 		}
-		String key = unsavedKeys.computeIfAbsent(graph,
-				g -> "untitled-" + UUID.randomUUID().toString().substring(0, 8));
-		return new File(new File(NeuFiles.submodules(), UNSAVED), key);
+		return unsavedFolder(graph);
+	}
+
+	private static File unsavedFolder(NeuGraph graph) {
+		return new File(new File(NeuFiles.submodules(), UNSAVED), "untitled-" + graph.tabId);
 	}
 
 	/** The submodule folder belonging to the saved graph {@code neuFile}. It may not exist yet. */
@@ -148,7 +140,7 @@ public final class Submodules {
 		if (stem.isEmpty()) {
 			stem = "graph";
 		}
-		return stem + "-" + sha256(absolute.getPath()).substring(0, 8);
+		return stem + "-" + NeuFiles.sha256(absolute.getPath()).substring(0, 8);
 	}
 
 	/**
@@ -251,18 +243,15 @@ public final class Submodules {
 	 * folder over; a saved one is copied, since the old file still uses it.
 	 */
 	public static void fileChanged(NeuGraph graph, File previousFile) {
-		File from;
-		if (previousFile == null) {
-			String key = unsavedKeys.remove(graph);
-			if (key == null) {
-				return;
-			}
-			from = new File(new File(NeuFiles.submodules(), UNSAVED), key);
-		} else {
-			from = new File(NeuFiles.submodules(), key(previousFile));
-		}
+		fileChanged(graph, previousFile, () -> {});
+	}
+
+	/** Keep the draft folder and restore its references if writing the new file fails. */
+	static void fileChanged(NeuGraph graph, File previousFile, Runnable writeGraph) {
+		File from = previousFile == null ? unsavedFolder(graph) : folderFor(previousFile);
 		File to = folder(graph);
 		if (!from.isDirectory() || from.getAbsoluteFile().equals(to.getAbsoluteFile())) {
+			writeGraph.run();
 			return;
 		}
 		String fromPrefix = from.getAbsolutePath() + File.separator;
@@ -286,36 +275,35 @@ public final class Submodules {
 			if (projectOf(graph) == null) {
 				writeSource(to, graph.file);
 			}
-			if (previousFile == null) {
-				FileTrees.delete(source);
-			}
 		} catch (IOException e) {
-			Console.log("Could not move the submodules in " + from + " to " + to + ": " + e.getMessage());
-			return;
+			throw new IllegalStateException("Could not copy the submodules to " + to + ": " + e.getMessage(), e);
 		}
-		if (graph.graph == null) {
-			return;
-		}
-		for (Node node : new ArrayList<>(graph.graph.getNodeList())) {
+		List<Runnable> rollback = new ArrayList<>();
+		for (Node node : graph.graph.getNodeList()) {
 			if (node instanceof ModuleNode module) {
 				String origin = module.properties.optString("origin", "");
 				if (origin.startsWith(fromPrefix)) {
+					rollback.add(() -> module.properties.put("origin", origin));
 					module.properties.put("origin", toPrefix + origin.substring(fromPrefix.length()));
 				}
+			}
+		}
+		try {
+			writeGraph.run();
+		} catch (RuntimeException failed) {
+			rollback.forEach(Runnable::run);
+			throw failed;
+		}
+		if (previousFile == null) {
+			try {
+				FileTrees.delete(from.toPath());
+			} catch (IOException e) {
+				Console.log("Could not remove the draft submodules in " + from + ": " + e.getMessage());
 			}
 		}
 	}
 
 	private static String jsonEscape(String text) {
 		return text.replace("\\", "\\\\").replace("\"", "\\\"");
-	}
-
-	private static String sha256(String text) {
-		try {
-			return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-					.digest(text.getBytes(StandardCharsets.UTF_8)));
-		} catch (NoSuchAlgorithmException e) {
-			throw new IllegalStateException(e);
-		}
 	}
 }

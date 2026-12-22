@@ -137,7 +137,6 @@ import com.neoloom.gui.callbacks.AIChatCallback;
 import com.neoloom.gui.callbacks.ConfirmCallback;
 import com.neoloom.gui.callbacks.DialogCallback;
 import com.neoloom.gui.callbacks.FileCallback;
-import com.neoloom.gui.callbacks.GenericCallback;
 import com.neoloom.gui.callbacks.OptionCallback;
 import com.neoloom.gui.callbacks.OptionalCallback;
 import com.neoloom.gui.callbacks.TextInputCallback;
@@ -178,8 +177,8 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 	private boolean selectBoxDown;
 	private Vector2D selectBoxStart, selectBoxEnd;
 	private boolean isUnsaved = false;
-	private float saveCheckTimer = 0;
-	private static final float SAVE_CHECK_INTERVAL = 650; // milliseconds
+	private volatile float saveCheckTimer;
+	private static final float SAVE_CHECK_INTERVAL = .5f; // seconds
 	MenuBarDisplay toolMenu;
 	TabBarDisplay tabMenu;
 	private MenuButtonDisplay utilitiesButton;
@@ -288,6 +287,13 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		window.setFullscreen(false);
 		if (MacOSIntegration.isMacOS()) {
 			MacOSIntegration.installMenuBar(window.frame, neoLoom.toolMenu::createNativeMenuBar);
+			if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.APP_QUIT_HANDLER)) {
+				Desktop.getDesktop().setQuitHandler((event, response) -> {
+					// Neu owns the asynchronous decision, including any Save As dialogs.
+					response.cancelQuit();
+					neoLoom.onWindowClose();
+				});
+			}
 		}
 		Console.log("Created Window");
 
@@ -306,8 +312,10 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 	static HashMap<String, Graph> toolGraphCache;
 	// Tracks up to 50 most recently opened .neu files (most recent first)
 	private ArrayList<String> recentNeuFiles = new ArrayList<>();
-	/** Set once the last session's project has been reopened (see update). No initializer on purpose. */
-	private boolean startupProjectRestored;
+	private EditorSession editorSession;
+	private boolean startupStarted;
+	private volatile boolean sessionReady;
+	private boolean reportedSessionFailure;
 
 	public void init() {
 		initializeCameras();
@@ -321,7 +329,6 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		openedGraphs = new ArrayList<NeuGraph>();
 		antialiasing = true;
 		initializeSettings();
-		loadRecentFiles();
 
 		initializeNodeGraph();
 		initializeCommandBar();
@@ -690,7 +697,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 					break;
 
 				case "exit":
-					System.exit(0);
+					onWindowClose();
 					break;
 				default:
 					throw new IllegalArgumentException("Unexpected value: " + option.toLowerCase());
@@ -751,7 +758,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		saveAsDialog = createFileDialog("Save As", "Choose a name and a folder for this graph", NeuFiles.projects(),
 				"save", List.of("neu"), false);
 		saveAsBrowser = saveAsDialog.explorer();
-		saveAsDialog.onDismiss = this::cancelPendingClose;
+		saveAsDialog.onDismiss = this::cancelPendingSave;
 		saveAsBrowser.callback = option -> {
 			if (option.equals("save")) {
 				File file = saveAsBrowser.getSelectedFile();
@@ -759,12 +766,11 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 					saveAsBrowser.setDirectory(file);
 					saveAsBrowser.clearFileNameInput();
 				} else {
-					saveFileAs(file);
 					saveAsDialog.hide();
+					saveFileAs(file);
 				}
 			} else {
-				saveAsDialog.hide();
-				cancelPendingClose();
+				saveAsDialog.dismiss();
 			}
 
 		};
@@ -1041,6 +1047,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 				}
 				try {
 					tab.mcp.agentSession().reset();
+					saveChat(tab);
 				} catch (IllegalStateException e) {
 					tab.chat.addErrorMessage(e.getMessage());
 				}
@@ -1198,6 +1205,13 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			TabAgent tab = tabAgents.get(graph);
 			if (tab == null) {
 				tab = new TabAgent(aiChatDisplay.newConversation(), service.newSession(graph));
+				if (editorSession != null && !graph.isBenchmarkWorkspace()) {
+					try {
+						editorSession.loadChat(graph, tab.chat, tab.mcp.agentSession());
+					} catch (IOException e) {
+						tab.chat.addErrorMessage("Could not load the conversation. " + e.getMessage());
+					}
+				}
 				tabAgents.put(graph, tab);
 			}
 			return tab;
@@ -1233,7 +1247,16 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		}
 	}
 
-	/** Stops a closed tab's agent and forgets its conversation. */
+	private void saveChat(TabAgent tab) {
+		if (editorSession == null || tab.mcp.graph().isBenchmarkWorkspace()) return;
+		try {
+			editorSession.saveChat(tab.mcp.graph(), tab.chat);
+		} catch (IOException e) {
+			reportSessionFailure(e);
+		}
+	}
+
+	/** Persist the conversation before releasing the tab's live agent. */
 	private void releaseTabAgent(NeuGraph graph) {
 		TabAgent tab;
 		synchronized (tabAgents) {
@@ -1242,6 +1265,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		if (tab == null) {
 			return;
 		}
+		if (graph.file != null) saveChat(tab);
 		tab.mcp.stop();
 	}
 
@@ -1342,7 +1366,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		if (openDialog != null)
 			openDialog.hide();
 		if (saveAsDialog != null)
-			saveAsDialog.hide();
+			saveAsDialog.dismiss();
 		spotlight.hide();
 		if (importDialog != null)
 			importDialog.show();
@@ -3253,16 +3277,18 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			pendingCameraZoom.set(null);
 		}
 		pendingCameraGraph = ng;
+		if (sessionReady) {
+			showActiveTabConversation();
+			saveCheckTimer = SAVE_CHECK_INTERVAL;
+		}
 	}
 
 	public void update(float delta) {
-		// The last project is restored on the first frame rather than in init(): init()
-		// runs from the superclass constructor, before Neu's own fields (the recent-file
-		// list among them) are initialized, so opening graphs there fails.
-		if (!startupProjectRestored && recentNeuFiles != null) {
-			startupProjectRestored = true;
-			reopenLastProject();
-			tutorialManager.promptIfNeeded();
+		// init() runs inside the superclass constructor, before our own fields exist.
+		if (!startupStarted && recentNeuFiles != null) {
+			startupStarted = true;
+			loadRecentFiles();
+			startSession();
 		}
 		NeoFileExplorerDisplay.ACCENT = neuColor;
 		toolMenu.color = Colors.black;
@@ -3272,13 +3298,6 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		spinner += 4 * delta;
 		if (mainNodeGraph != null) {
 			mainNodeGraph.update(this, delta);
-		}
-		// Update the save check timer
-		saveCheckTimer += delta;
-
-		if (saveCheckTimer >= 2) {
-			checkUnsavedChanges();
-			saveCheckTimer = 0; // Reset the timer
 		}
 		addDisplay(dynamicDisplay);
 		// A display-list reorder can race a panel added from an AWT dialog.
@@ -3335,10 +3354,12 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			}
 			magicHandRecorder.tick(delta);
 		}
-	}
-
-	private void checkUnsavedChanges() {
-		isUnsaved = mainNodeGraph.isUnsaved();
+		saveCheckTimer += delta;
+		if (saveCheckTimer >= SAVE_CHECK_INTERVAL) {
+			saveCheckTimer = 0;
+			isUnsaved = mainNodeGraph.isUnsaved();
+			checkpoint();
+		}
 	}
 
 	@Override
@@ -3530,7 +3551,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 	private void handleControlKeyReleased(int key, boolean shift) {
 		switch (key) {
 		case KeyEvent.VK_ESCAPE:
-			System.exit(0);
+			onWindowClose();
 			break;
 		case KeyEvent.VK_P:
 			System.out.println(mainNodeGraph.graph.toJSON().toString(4));
@@ -3861,31 +3882,14 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		}
 	}
 
-	boolean waitingOpen, waitingNew;
-
 	private void openFile() {
-//		if (isUnsaved) {
-//			confirm("You have unsaved changes. Do you want to save before opening a new file?", (confirmed) -> {
-//				if (confirmed) {
-//					waitingOpen = true;
-//					saveFile();
-//				} else {
-//					saveAsBrowser.hide();
-//					openBrowser.show();
-//					importComfyBrowser.hide();
-//				}
-//			});
-//
-//		} else {
-		saveAsDialog.hide();
+		saveAsDialog.dismiss();
 		if (currentProject() != null) {
 			openBrowser.setDirectory(currentProject().srcDir());
 		}
 		openDialog.show();
 		openBrowser.takeFocus();
 		importDialog.hide();
-//		}
-
 	}
 
 	public void openFile(File file) {
@@ -3900,18 +3904,20 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			}
 		}
 		String content = LoomRuntime.readFile(selectedFile.getAbsolutePath());
-		NeuGraph newGraph = new NeuGraph();
-		newGraph.loadDocument(new JSONObject(content));
-		newGraph.file = file;
-		newGraph.markSaved();
+		NeuGraph newGraph = savedGraph(file, content);
 		addTab(newGraph);
 		addRecentNeuFile(selectedFile.getAbsolutePath());
 		saveRecentFiles();
 		switchTab(newGraph);
-		mainNodeGraph.file = selectedFile;
 		isUnsaved = false;
 		Console.log("File opened: " + mainNodeGraph.file.getAbsolutePath());
 
+	}
+
+	private NeuGraph savedGraph(File file, String content) {
+		NeuGraph graph = new NeuGraph();
+		graph.openDocument(this, file, content, false);
+		return graph;
 	}
 
 	private Stack<NeuGraph> tabHistory;
@@ -4091,7 +4097,9 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 	}
 
 	/** The save a close was waiting on was abandoned, so the tab stays and the batch stops. */
-	private void cancelPendingClose() {
+	private void cancelPendingSave() {
+		saveAsTarget = null;
+		exitPending = false;
 		if (pendingCloseAfterSave == null) {
 			return;
 		}
@@ -4133,6 +4141,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			}
 		}
 		ng.destroy();
+		saveCheckTimer = SAVE_CHECK_INTERVAL;
 		if (mainNodeGraph != ng) {
 			return;
 		}
@@ -4155,6 +4164,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		// The tab we land on gets its own view back, same as a click would.
 		pendingCameraReset = false;
 		pendingCameraGraph = next;
+		if (sessionReady) showActiveTabConversation();
 	}
 
 	// ---------------------------------------------------------------------
@@ -4360,6 +4370,10 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 	}
 
 	private ProjectSession activateProject(NeuProject project, boolean restoreLayout) {
+		return activateProject(project, restoreLayout, true);
+	}
+
+	private ProjectSession activateProject(NeuProject project, boolean restoreLayout, boolean openEntry) {
 		ProjectSession session = projectSession;
 		boolean alreadyOpen = session != null && session.project().root().equals(project.root());
 		if (alreadyOpen) {
@@ -4380,7 +4394,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		// Land on the entry point, replacing a pristine untitled tab
 		NeuGraph previous = mainNodeGraph;
 		File main = project.mainFile();
-		if (main.isFile() && (!alreadyOpen || previous == null || !project.contains(previous.file))) {
+		if (openEntry && main.isFile() && (!alreadyOpen || previous == null || !project.contains(previous.file))) {
 			try {
 				openFile(main);
 			} catch (Exception e) {
@@ -4429,6 +4443,101 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		Console.log("Project closed: " + project.root());
 	}
 
+	private void startSession() {
+		JSONObject previous = null;
+		try {
+			editorSession = EditorSession.open();
+			previous = editorSession.previous();
+		} catch (IOException e) {
+			reportSessionFailure(e);
+		}
+		if (previous == null || previous.getJSONArray("tabs").isEmpty()) {
+			resumeEditing(null);
+		} else if (previous.optBoolean("clean")) {
+			resumeEditing(previous);
+		} else {
+			JSONObject saved = previous;
+			JSONArray tabs = saved.getJSONArray("tabs");
+			String message = "Neu closed unexpectedly. Restore your tabs and unsaved changes? "
+					+ "Restoring leaves the files on disk untouched.\n\n"
+					+ "Discard deletes the recovery copies. Press Esc to keep them for later.";
+			NeuModal.choose(this, "Restore previous session?", message, choice -> {
+				if (choice == 1) editorSession.discard(tabs);
+				if (choice < 0) {
+					try {
+						Path folder = editorSession.keepForLater();
+						NeuModal.message(this, "Recovery copies kept", "Use File → Open to open the .neu copies in\n" + folder);
+					} catch (IOException e) {
+						reportSessionFailure(e);
+						resumeEditing(saved);
+						return;
+					}
+				}
+				resumeEditing(choice == 0 ? saved : null);
+			}, "Restore Tabs", "Discard");
+		}
+	}
+
+	private void resumeEditing(JSONObject saved) {
+		if (saved == null) {
+			reopenLastProject();
+		} else {
+			NeuGraph placeholder = mainNodeGraph;
+			List<String> problems = new ArrayList<>();
+			if (saved.has("project")) {
+				try {
+					NeuProject project = NeuProject.openReadOnly(new File(saved.getString("project")));
+					activateProject(project, true, false);
+				} catch (Exception e) {
+					problems.add(e.getMessage());
+				}
+			}
+			NeuGraph active = null;
+			JSONArray tabs = saved.getJSONArray("tabs");
+			for (int i = 0; i < tabs.length(); i++) {
+				try {
+					NeuGraph restored = editorSession.restoreTab(this, tabs.getJSONObject(i), problems);
+					addTab(restored);
+					if (active == null || restored.tabId.toString().equals(saved.optString("active"))) active = restored;
+				} catch (Exception e) {
+					problems.add(e.getMessage());
+				}
+			}
+			if (active != null) {
+				switchTab(active);
+				if (isPristine(placeholder)) closeTab(placeholder);
+			}
+			if (!problems.isEmpty()) NeuModal.message(this, "Session recovery", String.join("\n", problems));
+		}
+		sessionReady = true;
+		saveCheckTimer = SAVE_CHECK_INTERVAL;
+		tutorialManager.promptIfNeeded();
+	}
+
+	private synchronized void checkpoint() {
+		if (!sessionReady || editorSession == null) return;
+		try {
+			writeSession(false);
+		} catch (IOException | RuntimeException e) {
+			reportSessionFailure(e);
+		}
+	}
+
+	private void writeSession(boolean clean) throws IOException {
+		if (pendingCameraGraph == null && !pendingCameraReset) saveCameraState(mainNodeGraph);
+		Map<NeuGraph, AIChatDisplay.Conversation> chats = new IdentityHashMap<>();
+		synchronized (tabAgents) {
+			tabAgents.forEach((graph, agent) -> chats.put(graph, agent.chat));
+		}
+		editorSession.checkpoint(currentProject(), new ArrayList<>(openedGraphs), mainNodeGraph, chats, clean);
+	}
+
+	private void reportSessionFailure(Exception e) {
+		if (reportedSessionFailure) return;
+		reportedSessionFailure = true;
+		NeuModal.message(this, "Session recovery unavailable", e.getMessage() + "\nPlease save your files manually.");
+	}
+
 	private void reopenLastProject() {
 		String last = readSetting(LAST_PROJECT_SETTING);
 		if (last == null || last.isBlank()) {
@@ -4440,7 +4549,11 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		}
 	}
 
-	private static boolean isPristine(NeuGraph graph) {
+	private boolean isPristine(NeuGraph graph) {
+		synchronized (tabAgents) {
+			TabAgent tab = tabAgents.get(graph);
+			if (tab != null && !tab.chat.snapshot().empty()) return false;
+		}
 		return graph.file == null && !graph.isDestroyed() && graph.graph != null
 				&& graph.graph.getNodeList().isEmpty() && !graph.isBenchmarkWorkspace() && !graph.isUnsaved();
 	}
@@ -4929,10 +5042,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 				if (disk.strip().equals(graph.toDocumentJSON().toString(4).strip())) {
 					continue;
 				}
-				NeuGraph fresh = new NeuGraph();
-				fresh.loadDocument(new JSONObject(disk));
-				fresh.file = graph.file;
-				fresh.markSaved();
+				NeuGraph fresh = savedGraph(graph.file, disk);
 				fresh.cameraPos = graph.cameraPos == null ? null : graph.cameraPos.clone();
 				fresh.cameraZoom = graph.cameraZoom;
 				boolean active = mainNodeGraph == graph;
@@ -5087,11 +5197,15 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 	}
 
 	private void writeGraphDocument(NeuGraph graph) {
+		NeuGraph.Revision written = graph.revision();
 		String content = graph.toDocumentJSON().toString(4);
-		if (!FileUtil.writeToFile(graph.file, content)) {
-			throw new IllegalStateException("Could not save " + graph.file.getAbsolutePath());
+		try {
+			NeuFiles.writeAtomically(graph.file.toPath(), content);
+		} catch (IOException e) {
+			throw new IllegalStateException("Could not save " + graph.file.getAbsolutePath() + "\n" + e.getMessage(), e);
 		}
-		graph.markSaved();
+		graph.markWritten(written, content);
+		saveCheckTimer = SAVE_CHECK_INTERVAL;
 		if (graph == mainNodeGraph) {
 			isUnsaved = false;
 		}
@@ -5175,6 +5289,18 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 
 	@Override
 	public void destroy() {
+		sessionReady = false;
+		if (editorSession != null) {
+			try {
+				editorSession.close();
+			} catch (IOException e) {
+				Console.log(e.getMessage());
+			}
+		}
+		synchronized (tabAgents) {
+			for (TabAgent agent : tabAgents.values()) agent.mcp.stop();
+		}
+		if (mcpAgentService != null) mcpAgentService.shutdown();
 		if (updates != null) updates.close();
 		ProjectSession session = projectSession;
 		if (session != null) {
@@ -5183,124 +5309,145 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		super.destroy();
 	}
 
+	private boolean exitPending;
+	private NeuGraph saveAsTarget;
+
+	/** Keep every tab open until all saves, including the last Save As, have succeeded. */
 	@Override
 	public void onWindowClose() {
+		if (exitPending || closePromptOpen || pendingCloseAfterSave != null || saveAsTarget != null) return;
+		List<NeuGraph> dirty = unsavedTabs();
+		exitPending = true;
+		if (dirty.isEmpty()) {
+			finishExit();
+			return;
+		}
+		StringBuilder message = new StringBuilder("Unsaved changes will be lost if you quit without saving.\n");
+		for (NeuGraph graph : dirty) {
+			message.append("\n• ").append(graph.file == null ? graph.getTabTitle() : graph.file.getAbsolutePath());
+		}
+		NeuModal.choose(this, "Save changes before quitting?", message.toString(), choice -> {
+			if (choice == 0) saveBeforeExit();
+			else if (choice == 2) finishExit();
+			else exitPending = false;
+		}, dirty.size() == 1 ? "Save" : "Save All", "Cancel", "Don't Save");
+	}
+
+	private List<NeuGraph> unsavedTabs() {
+		List<NeuGraph> dirty = new ArrayList<>();
+		for (NeuGraph graph : new ArrayList<>(openedGraphs)) {
+			if (graph.isBenchmarkWorkspace() || graph.isDestroyed()) continue;
+			graph.setNodeQuickInputs();
+			if (graph.isUnsaved()) dirty.add(graph);
+		}
+		return dirty;
+	}
+
+	private void saveBeforeExit() {
+		// Recheck after each picker. Edits can arrive from agents in other tabs.
+		for (NeuGraph graph : unsavedTabs()) {
+			if (graph.file == null) {
+				switchTab(graph);
+				saveFileAs();
+				return;
+			}
+			if (!trySave(graph, graph.file)) return;
+		}
+		exitPending = false;
+		onWindowClose();
+	}
+
+	private synchronized void finishExit() {
+		if (sessionReady && editorSession != null) {
+			sessionReady = false;
+			try {
+				writeSession(true);
+			} catch (IOException | RuntimeException e) {
+				NeuModal.choose(this, "Could not save the session", e.getMessage(), choice -> {
+					if (choice == 1) super.onWindowClose();
+					else {
+						sessionReady = true;
+						exitPending = false;
+					}
+				}, "Cancel", "Quit Anyway");
+				return;
+			}
+		}
 		saveRecentFiles();
 		super.onWindowClose();
 	}
 
-	private void saveFile() {
-		if (mainNodeGraph.file == null) {
-			saveFileAs();
-		} else {
-			for (int i = 0; i < mainNodeGraph.nodes.size(); i++) {
-				NeuNode node = (NeuNode) mainNodeGraph.nodes.get(i);
-				node.setInputs();
-				node.changed = false;
-				node.lastObj = null;
-			}
-			writeGraphDocument(mainNodeGraph);
-			Console.log("File saved: " + mainNodeGraph.file.getAbsolutePath());
-
-			if (waitingOpen) {
-				try {
-					Thread.sleep(500);
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
-					e.printStackTrace();
+	private boolean trySave(NeuGraph graph, File destination) {
+		File previous = graph.file;
+		try {
+			synchronized (graph) {
+				if (destination.equals(previous)) {
+					saveGraph(graph);
+				} else {
+					graph.file = destination;
+					Submodules.fileChanged(graph, previous, () -> saveGraph(graph));
 				}
-				openFile();
-				waitingOpen = false;
 			}
-			if (waitingNew) {
-				try {
-					Thread.sleep(500);
-				} catch (InterruptedException e) {
-					// TODO Auto-generated catch block
-					e.printStackTrace();
-				}
-				createNewFile();
-				waitingNew = false;
-			}
-			finishPendingClose(mainNodeGraph);
+			Console.log("File saved: " + graph.file.getAbsolutePath());
+			return true;
+		} catch (RuntimeException e) {
+			graph.file = previous;
+			cancelPendingSave();
+			NeuModal.message(this, "Could not save " + graph.getTabTitle(), e.getMessage());
+			return false;
 		}
 	}
 
-	private void saveFile(GenericCallback callback) {
-		if (mainNodeGraph.file == null) {
-			saveFileAs();
-		} else {
-			writeGraphDocument(mainNodeGraph);
-			Console.log("File saved: " + mainNodeGraph.file.getAbsolutePath());
-		}
-		callback.act();
+	private void saveFile() {
+		if (saveAsTarget != null || exitPending) return;
+		NeuGraph graph = mainNodeGraph;
+		if (graph.file == null) saveFileAs();
+		else if (trySave(graph, graph.file)) finishPendingClose(graph);
 	}
 
 	private void saveFileAs() {
+		if (saveAsTarget != null) return;
+		saveAsTarget = mainNodeGraph;
 		if (currentProject() != null) {
-			File start = mainNodeGraph != null && mainNodeGraph.file != null
-					&& currentProject().contains(mainNodeGraph.file) ? mainNodeGraph.file.getParentFile()
-							: currentProject().srcDir();
+			File start = saveAsTarget.file != null && currentProject().contains(saveAsTarget.file)
+					? saveAsTarget.file.getParentFile() : currentProject().srcDir();
 			saveAsBrowser.setDirectory(start);
 		}
 		saveAsBrowser.clearFileNameInput();
 		saveAsDialog.show();
-		saveAsBrowser.takeFocus();
-		// openDialog.hide();
-		// importDialog.hide();
 	}
 
 	private void saveFileAs(File file) {
-		File selectedFile = file;
-		String filePath = selectedFile.getAbsolutePath();
-		if (!filePath.toLowerCase().endsWith(".neu")) {
-			filePath += ".neu";
-		}
-		String ff = filePath;
-		ConfirmCallback callback = (result) -> {
-			if (result == true) {
-				File previousFile = mainNodeGraph.file;
-				mainNodeGraph.file = new File(ff);
-				Submodules.fileChanged(mainNodeGraph, previousFile);
-				writeGraphDocument(mainNodeGraph);
-				if (pendingCloseAfterSave == mainNodeGraph) {
-					// The tab is about to close; no need to announce the save
-					finishPendingClose(mainNodeGraph);
-				} else {
-					alert("File saved: " + mainNodeGraph.file.getAbsolutePath());
-				}
-				if (waitingNew) {
-					try {
-						Thread.sleep(500);
-					} catch (InterruptedException e) {
-						// TODO Auto-generated catch block
-						e.printStackTrace();
-					}
-					createNewFile();
-					waitingNew = false;
-				}
-				// saveAsDialog.hide();
-				if (waitingOpen) {
-					try {
-						Thread.sleep(500);
-					} catch (InterruptedException e) {
-						// TODO Auto-generated catch block
-						e.printStackTrace();
-					}
-					openFile();
-					waitingOpen = false;
-				}
-			} else {
-				cancelPendingClose();
-			}
-		};
-		if (selectedFile.exists()) {
-			confirm("Overwrite file '" + selectedFile.getName() + "'?", callback);
-
+		String path = file.getAbsolutePath();
+		File destination = new File(path.toLowerCase().endsWith(".neu") ? path : path + ".neu");
+		if (destination.exists()) {
+			NeuModal.choose(this, "Replace file?", destination.getAbsolutePath(), choice -> {
+				if (choice == 0) completeSaveAs(destination);
+				else cancelPendingSave();
+			}, "Replace", "Cancel");
 		} else {
-			callback.act(true);
+			completeSaveAs(destination);
 		}
-		saveRecentFiles();
+	}
+
+	private void completeSaveAs(File destination) {
+		NeuGraph graph = saveAsTarget;
+		if (graph == null || graph.isDestroyed() || !openedGraphs.contains(graph)) {
+			cancelPendingSave();
+			return;
+		}
+		for (NeuGraph other : openedGraphs) {
+			if (other != graph && destination.equals(other.file)) {
+				cancelPendingSave();
+				NeuModal.message(this, "File already open", "Choose a different name or close the other tab first.");
+				return;
+			}
+		}
+		if (!trySave(graph, destination)) return;
+		saveAsTarget = null;
+		if (exitPending) saveBeforeExit();
+		else if (pendingCloseAfterSave == graph) finishPendingClose(graph);
+		else alert("File saved: " + destination);
 	}
 
 	// Add this method to mark the file as unsaved when changes are made

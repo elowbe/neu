@@ -830,8 +830,9 @@ public final class NeuMcpTools {
 				: "; it has no live UI.\n");
 		for (var element : elements) {
 			if (element.display instanceof com.jinteractive.gui.CanvasDisplay) {
-				out.append("Canvas [").append(element.ref).append("] — inspect ui_screenshot and test held "
-						+ "controls with ui_playtest. Compare frames and state after release.\n");
+				out.append("Canvas [").append(element.ref).append("] — use ui_screenshot for layout, "
+						+ "ui_record_video for motion, and ui_playtest for held controls. "
+						+ "Compare frames and state after release.\n");
 			}
 		}
 		List<String> errors = collectErrors(loom);

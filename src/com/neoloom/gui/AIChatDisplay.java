@@ -3144,6 +3144,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	}
 
 	public ClaudeConfigProfile getSelectedClaudeConfig() {
+		// A restored tab may use a different account from the last active tab.
+		// Only select a profile still configured by the user.
+		if (isClaudeConfigLocked()) {
+			for (ClaudeConfigProfile profile : claudeConfigProfiles) {
+				if (isSessionConfig(profile)) return profile;
+			}
+		}
 		ClaudeConfigProfile selected = findClaudeConfig(selectedClaudeConfigId);
 		return selected == null ? ClaudeConfigProfile.DEFAULT : selected;
 	}
@@ -4531,6 +4538,70 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			}
 		}
 
+		/** Immutable copies for the session writer. Tool previews stay out of model context. */
+		private record SavedMessage(String id, ChatMessage.MessageRole role, String content,
+				ChatMessage.MessageState state, long timestamp, boolean exportable, List<File> images) {
+			JSONObject json() {
+				JSONObject value = new JSONObject().put("id", id).put("role", role.name()).put("content", content)
+						.put("state", state.name()).put("timestamp", timestamp).put("exportable", exportable);
+				if (!images.isEmpty()) value.put("images", filePaths(images));
+				return value;
+			}
+		}
+
+		public record Snapshot(List<SavedMessage> messages, String draft, List<File> attachments,
+				String configDir, String configLabel, boolean interrupted) {
+			public boolean empty() {
+				return messages.isEmpty() && draft.isEmpty() && attachments.isEmpty() && configDir == null;
+			}
+
+			public JSONObject json() {
+				JSONArray rows = new JSONArray();
+				for (SavedMessage message : messages) rows.put(message.json());
+				return new JSONObject().put("messages", rows).put("draft", draft)
+						.put("attachments", filePaths(attachments)).put("configDir", configDir)
+						.put("configLabel", configLabel).put("interrupted", interrupted);
+			}
+		}
+
+		/** Keep the original mention text. exportMessages expands it for the current project at send time. */
+		public Snapshot snapshot() {
+			List<SavedMessage> rows = new ArrayList<>();
+			for (ChatMessage m : messages) {
+				if (m.thinking || m.type == MessageType.COUNTDOWN || m.type == MessageType.CONFIRM) continue;
+				rows.add(new SavedMessage(m.id, m.role, m.content, m.state, m.timestamp, m.exportable, m.images));
+			}
+			return new Snapshot(List.copyOf(rows), owner.conversation == this ? owner.getInputText() : draft,
+					List.copyOf(draftImages), claudeConfigDir, claudeConfigLabel, running);
+		}
+
+		/** Loads an idle tab. Callbacks, tool handles and credentials belong to the old process. */
+		public void restore(JSONObject saved, AgentSession session) {
+			JSONArray rows = saved.getJSONArray("messages");
+			List<ChatMessage> restored = new ArrayList<>();
+			for (int i = 0; i < rows.length(); i++) {
+				ChatMessage m = readMessage(rows.getJSONObject(i), i);
+				switch (m.state) {
+				case SENDING, STREAMING, WAITING -> m.state = ChatMessage.MessageState.CANCELLED;
+				default -> {}
+				}
+				restored.add(m);
+			}
+			String config = saved.optString("configDir", null);
+			if (config != null) session.bind(config);
+			claudeConfigDir = config;
+			claudeConfigLabel = saved.optString("configLabel", "Default");
+			draft = saved.optString("draft");
+			draftImages.addAll(readFiles(saved.optJSONArray("attachments")));
+			messages.addAll(restored);
+			if (saved.optBoolean("interrupted")) {
+				ChatMessage notice = new ChatMessage(nextId(), ChatMessage.MessageRole.SYSTEM,
+						"Neu closed during this reply. Send a message to continue.");
+				notice.exportable = false;
+				messages.add(notice);
+			}
+		}
+
 		/**
 		 * The chatlog sent to the agent as context: role and content of exportable
 		 * messages, with {@code @project} mentions in user turns resolved to paths
@@ -4558,14 +4629,20 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 	}
 
+	private static JSONArray filePaths(List<File> files) {
+		JSONArray paths = new JSONArray();
+		for (File file : files) paths.put(file.getAbsolutePath());
+		return paths;
+	}
+
+	private static List<File> readFiles(JSONArray paths) {
+		List<File> files = new ArrayList<>();
+		for (int i = 0; paths != null && i < paths.length(); i++) files.add(new File(paths.getString(i)));
+		return files;
+	}
+
 	private static void putImages(JSONObject json, ChatMessage message) {
-		if (!message.getImages().isEmpty()) {
-			JSONArray images = new JSONArray();
-			for (File image : message.getImages()) {
-				images.put(image.getAbsolutePath());
-			}
-			json.put("images", images);
-		}
+		if (!message.getImages().isEmpty()) json.put("images", filePaths(message.getImages()));
 	}
 
 	private void followNewContent(boolean force) {
@@ -4718,6 +4795,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		thinkingDropdownOpen = false;
 		closeSuggestions();
 		replaceInput(next.draft);
+		clearMessageHistory();
+		for (ChatMessage message : next.messages) {
+			if (message.role == ChatMessage.MessageRole.USER) addToMessageHistory(message.content);
+		}
 		undoStack.clear();
 		redoStack.clear();
 		historyIndex = -1;
@@ -4733,6 +4814,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			return;
 		}
 		messages.clear();
+		clearMessageHistory();
 		view.scrollPos = view.scrollTarget = 0;
 		view.maxScrollOffset = 0;
 		view.stickToBottom = true;
@@ -6046,40 +6128,31 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return sb.toString();
 	}
 
+	private static ChatMessage readMessage(JSONObject json, int index) {
+		ChatMessage.MessageRole role;
+		try {
+			role = ChatMessage.MessageRole.valueOf(json.optString("role", "USER").toUpperCase(Locale.ROOT));
+		} catch (IllegalArgumentException e) {
+			role = ChatMessage.MessageRole.USER;
+		}
+		ChatMessage.MessageState state;
+		try {
+			state = ChatMessage.MessageState.valueOf(json.optString("state", "COMPLETE").toUpperCase(Locale.ROOT));
+		} catch (IllegalArgumentException e) {
+			state = ChatMessage.MessageState.COMPLETE;
+		}
+		String id = json.optString("id", "msg_" + System.currentTimeMillis() + "_" + index);
+		ChatMessage message = new ChatMessage(id, role, json.optString("content"), state);
+		message.timestamp = json.optLong("timestamp", message.timestamp);
+		message.exportable = json.optBoolean("exportable", true);
+		message.setImages(readFiles(json.optJSONArray("images")));
+		return message;
+	}
+
 	public void importMessages(JSONArray messagesArray) {
 		messages.clear();
 		for (int i = 0; i < messagesArray.length(); i++) {
-			JSONObject msgJson = messagesArray.getJSONObject(i);
-
-			String id = msgJson.optString("id", "msg_" + System.currentTimeMillis() + "_" + i);
-			String roleStr = msgJson.optString("role", "USER");
-			String content = msgJson.optString("content", "");
-			String stateStr = msgJson.optString("state", "COMPLETE");
-
-			ChatMessage.MessageRole role;
-			try {
-				role = ChatMessage.MessageRole.valueOf(roleStr.toUpperCase());
-			} catch (IllegalArgumentException e) {
-				role = ChatMessage.MessageRole.USER;
-			}
-
-			ChatMessage.MessageState state;
-			try {
-				state = ChatMessage.MessageState.valueOf(stateStr.toUpperCase());
-			} catch (IllegalArgumentException e) {
-				state = ChatMessage.MessageState.COMPLETE;
-			}
-
-			ChatMessage message = new ChatMessage(id, role, content, state);
-			JSONArray images = msgJson.optJSONArray("images");
-			if (images != null) {
-				List<File> files = new ArrayList<>();
-				for (int j = 0; j < images.length(); j++) {
-					files.add(new File(images.optString(j)));
-				}
-				message.setImages(files);
-			}
-			messages.add(message);
+			messages.add(readMessage(messagesArray.getJSONObject(i), i));
 		}
 		view.scrollPos = view.scrollTarget = 0;
 		followNewContent(true);

@@ -467,7 +467,7 @@ public final class NeuMcpAgentService {
 	static final String SERVER_INSTRUCTIONS = "Tools for reading, editing and running the node graph open in Neu. "
 			+ "Read the graph with get_graph, edit it with run_magichand (see magichand_reference), and test it "
 			+ "with run_graph; inspect full output values and images with get_terminal_value. Test UI the graph builds by running it with keep_running, then using ui_snapshot, "
-			+ "ui_click, ui_type, ui_press_key, ui_playtest, ui_scroll and ui_drag. Use wait to pause until a node finishes (node_id), a terminal gets a value (node_id + terminal), or for a few seconds. Installed custom modules are listed by list_modules and described by describe_module. "
+			+ "ui_screenshot, ui_record_video, ui_click, ui_type, ui_press_key, ui_playtest, ui_scroll and ui_drag. Use wait to pause until a node finishes (node_id), a terminal gets a value (node_id + terminal), or for a few seconds. Installed custom modules are listed by list_modules and described by describe_module. "
 			+ "For ML imports use inspect_model_repo, resolve_model_files, stage_model_module, validate_model_module, "
 			+ "test_model_module, model_job and publish_model_module. Keep inference files independent of res/. "
 			+ "Build distinct project features as submodules with edit_submodule (list_submodules, "
@@ -725,7 +725,8 @@ public final class NeuMcpAgentService {
 			ShaderApply's own dynamic inputs) is the right choice for image filters and effects in a processing \
 			pipeline or a module, where an image goes in, a filtered image comes out, and it runs only when its \
 			inputs change (for example a brightness/contrast module or a filter applied to a loaded photo).
-			- Run with keep_running and inspect ui_screenshot at startup and in motion. Use ui_playtest on \
+			- Run with keep_running and inspect ui_screenshot at startup. Use ui_record_video on a window or \
+			UiCanvas ref to check motion. It returns a local MP4 path and ordered previews. Use ui_playtest on \
 			the UiCanvas ref for held input, e.g. steps [{"keys":["w"],"ms":800},{"keys":["w","left"],"ms":450},\
 			{"keys":[],"ms":300}]. Compare against the opposite input from the same start. Check the frames, \
 			camera, response and exception_log. For numerical checks put a short state string in globals['playtest'] \

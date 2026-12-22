@@ -20,6 +20,7 @@ import com.jinteractive.main.ButtonType;
 import com.jinteractive.math.Vector2D;
 import com.loom.ProjectResources;
 import com.loom.graph.nodes.ModuleNode;
+import com.loom.graph.nodes.UiButtonNode;
 import com.neoloom.gui.ProjectPanelDisplay;
 import com.neoloom.project.NeuProject;
 
@@ -105,6 +106,7 @@ public final class ProjectPanelLifecycleTest {
 			checkOpen(editor, other.root());
 			check(editor.projectSession() != beforeSwitch, "Switching projects reused the old session");
 			checkFileGestures(editor, module);
+			checkRunningTabs(editor);
 		} finally {
 			editor.closeProject();
 			editor.destroy();
@@ -113,6 +115,49 @@ public final class ProjectPanelLifecycleTest {
 			}
 		}
 		System.out.println("Project panel lifecycle passed");
+	}
+
+	private static void checkRunningTabs(Editor editor) throws Exception {
+		editor.createNewFile();
+		NeuGraph background = Neu.mainNodeGraph;
+		editor.createNewFile();
+		NeuGraph active = Neu.mainNodeGraph;
+		try {
+			CountDownLatch ready = new CountDownLatch(2);
+			CountDownLatch stopped = new CountDownLatch(2);
+			for (NeuGraph tab : List.of(background, active)) {
+				new UiButtonNode(tab.graph) {
+					@Override public void setUIOutput(Display display) {
+						super.setUIOutput(display);
+						ready.countDown();
+					}
+
+					@Override public void execute() {
+						super.execute();
+						stopped.countDown();
+					}
+				};
+				tab.update(editor, 0f);
+				tab.execute();
+			}
+			check(ready.await(5, TimeUnit.SECONDS), "Both tabs should be running");
+			Display button = background.graph.createdDisplays.getFirst();
+			background.markSaved();
+			editor.requestCloseTabs(List.of(background));
+			check(background.isDestroyed() && !background.graph.isRunning && button.isDestroyed(),
+					"Closing a background tab must stop its graph and remove its UI");
+			check(Neu.mainNodeGraph == active && active.graph.isRunning, "Closing another tab stopped the active graph");
+			editor.requestCloseTabs(List.of(active));
+			editor.press(KeyEvent.VK_ESCAPE, (char) 27);
+			check(!active.isDestroyed() && active.graph.isRunning, "Canceling close stopped the graph");
+			editor.requestCloseTabs(List.of(active));
+			editor.press(KeyEvent.VK_D, 'd');
+			check(active.isDestroyed() && !active.graph.isRunning, "Discarding the active tab must stop its graph");
+			check(stopped.await(5, TimeUnit.SECONDS), "Button workers outlived their tabs");
+		} finally {
+			background.graph.stop();
+			active.graph.stop();
+		}
 	}
 
 	private static void checkFileGestures(Editor editor, File module) throws Exception {

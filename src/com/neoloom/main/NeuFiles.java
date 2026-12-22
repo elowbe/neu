@@ -2,6 +2,14 @@ package com.neoloom.main;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 
 import com.jinteractive.main.AppDirs;
 import com.loom.NeuDistribution;
@@ -46,6 +54,37 @@ public final class NeuFiles {
 
 	public static File state() {
 		return AppDirs.file(".state");
+	}
+
+	static String sha256(String text) {
+		try {
+			return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+					.digest(text.getBytes(StandardCharsets.UTF_8)));
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	/** Replace only after the complete UTF-8 document is on disk. */
+	static void writeAtomically(Path destination, String content) throws IOException {
+		Path target = Files.isSymbolicLink(destination) ? destination.toRealPath() : destination.toAbsolutePath();
+		if (Files.exists(target) && (!Files.isRegularFile(target) || !Files.isWritable(target))) {
+			throw new IOException("Cannot replace " + target);
+		}
+		Path temp = Files.createTempFile(target.getParent(), ".neu-", ".tmp");
+		try {
+			Files.writeString(temp, content);
+			if (Files.exists(target) && target.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+				Files.setPosixFilePermissions(temp, Files.getPosixFilePermissions(target));
+			}
+			try {
+				Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+			} catch (AtomicMoveNotSupportedException unsupported) {
+				Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+			}
+		} finally {
+			Files.deleteIfExists(temp);
+		}
 	}
 
 	public static File keystore() {
