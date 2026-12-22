@@ -1,6 +1,7 @@
 import com.neoloom.runtime.Res
 // Metres, seconds, +Y up, nose along -Z. Positive heading turns right.
-// R resets. WASD or arrows. Space brakes without selecting reverse.
+// F toggles centering and T toggles TRUEFORCE on a compatible wheel in slot 1.
+// WASD/arrows, left stick + triggers, or wheel + pedals. Space brakes, S/east reverses, R/start resets.
 @Field def driver = Res.script('res/canvas/scene/logic/controls.groovy')
 @Field def track = Res.json('res/canvas/scene/tracks/club.json')
 @Field def course = Res.script('res/canvas/scene/geometry/road.groovy', [track:track])
@@ -10,7 +11,7 @@ import com.neoloom.runtime.Res
 @Field Shader asphalt, sky, reflector
 @Field Instances posts
 
-void tick(Float delta) { driver.tick(delta, keysDown, globals) }
+void tick(Float delta) { driver.tick(delta, input, globals) }
 
 void setup(Gpu gpu) {
     if (!(track.samples instanceof Integer) || track.samples < 3 ||

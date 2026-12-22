@@ -51,7 +51,7 @@ public final class GraphRuntimeJarBuilder {
 	 */
 	static final Set<String> RUNTIME_LIBRARIES = Set.of("json", "flatlaf", "groovy", "groovy-json", "jsoup",
 			"classgraph", "jiconfont", "jiconfont-swing",
-			"jiconfont-font_awesome", "commonmark", "lwjgl", "lwjgl-glfw",
+			"jiconfont-font_awesome", "commonmark", "lwjgl", "lwjgl-glfw", "lwjgl-sdl",
 			"lwjgl-opengl", "lwjgl-vulkan", "lwjgl-jawt");
 
 	/** NativeBuildService adds the author's icon separately. Editor artwork stays in the editor. */

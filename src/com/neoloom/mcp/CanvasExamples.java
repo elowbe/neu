@@ -92,6 +92,10 @@ final class CanvasExamples {
 		String intro = """
 				UiCanvas driving reference. Adapt these parts to the brief. This is a handling and mesh study. \
 				Finish the course, environment, rules, feedback and art direction for the requested game.
+				Use input.axis for simultaneous keyboard, gamepad, steering wheel and pedal bindings. \
+				Inspect InputDevices for separate pedals or reversed axes, then tune [rest,full] in the bindings.
+				In this example, F toggles centering and T toggles Logitech TRUEFORCE on slot 1. \
+				Keep feedback opt-in and check the driver's capabilities. Simulated playtests cannot verify motor output.
 				""";
 		if (project) {
 			return intro + "Use canvas_example=\"driving\" in write_resource.\n" + PROJECT_CANVAS

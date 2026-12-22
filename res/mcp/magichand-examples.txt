@@ -533,7 +533,36 @@ set @canvas "script" "import groovy.transform.Field\n@Field Shader lit\n\nvoid s
 Current Graph:
 (empty)
 
-Instructions: Make a small arcade game: steer a ship with the arrow keys, dodge falling meteors, show the score, Space restarts (real-time game on a GPU canvas: UiCanvas tick for game logic, render(Gpu) with a shader background and instanced sprites, keysDown input, Graphics2D HUD in draw)
+Instructions: Keyboard and controller input nodes for a gamepad, joystick, Logitech steering wheel or pedals. Inspect raw axes and buttons, detect a digital press and a signed analog axis, switch between keyboard and controller. Opt-in steering force feedback (FFB) and Logitech TRUEFORCE.
+devices = create InputDevices
+set @devices "slot" 1
+jump = create InputAction
+set @jump "binding" "key:SPACE|south"
+move = create InputAction
+set @move "binding" "-key:A|key:D|-dpadLeft|dpadRight|leftX|steering"
+wheel = create WheelInput
+set @wheel "throttleBinding" "key:W|rt|throttle"
+set @wheel "brakeBinding" "key:SPACE|lt|brake"
+feedbackEnabled = create BooleanValue
+set @feedbackEnabled "value" false
+force = create WheelFeedback
+set @force "slot" 1
+set @force "gain" 0.08
+set @force "spring" 0.3
+set @force "damper" 0.1
+connect @feedbackEnabled "output" @force "engage"
+# Keep engage true during active driving when the player has enabled feedback. Set it false on pause and in menus.
+# Check canForceFeedback for steering or canTrueForce for Logitech TRUEFORCE. Set trueForce=true, frequency=80, vibration=0.3 for the latter.
+log = create Console
+connect @jump "pressed" @log "enabled"
+connect @jump "activeDevice" @log "input"
+# Use run_graph keep_running=true. Inspect devices axes and buttons with get_terminal_value. Calibrate with axis2[1,-1] if raw axis 2 reads +1 released and -1 pressed.
+# When using UiCanvas connect its ui output to each input node's canvas. Inside tick use input.axis('leftX', 2) for player 2, input.pressed('key:SPACE|south') for jump.
+**************************
+Current Graph:
+(empty)
+
+Instructions: Make a small arcade game: steer a ship with the arrow keys or gamepad, dodge falling meteors, show the score, Space restarts (real-time game on a GPU canvas: UiCanvas tick for game logic, render(Gpu) with a shader background and instanced sprites, keyboard and controller input, Graphics2D HUD in draw)
 win = create UiWindow
 set @win "title" "Meteor Dodge"
 canvas = create UiCanvas
@@ -541,7 +570,7 @@ connect @win "ui" @canvas "parent"
 set @canvas "width" 480
 set @canvas "height" 640
 # canvas_example: meteors
-set @canvas "script" "import groovy.transform.Field\n@Field Shader sky, sprite\n@Field Instances bodies\n@Field float px = 0, py = 0\n@Field java.util.List<float[]> rocks = []\n@Field float spawn = 0, score = 0\n@Field boolean over = false\n@Field Random rnd = new Random()\n\nvoid setup(Gpu gpu){\n  sky = gpu.shader('''\nin vec2 uv;\nout vec4 fragColor;\nuniform float uTime;\nfloat hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }\nvoid main(){\n  vec2 cell = floor((gl_FragCoord.xy + vec2(0.0, uTime * 60.0)) / 3.0);\n  float star = step(0.996, hash(cell));\n  fragColor = vec4(mix(vec3(0.01, 0.02, 0.06), vec3(0.06, 0.02, 0.1), uv.y) + star, 1.0);\n}''')\n  sprite = gpu.shader('''\nlayout(location = 0) in vec3 position;\nlayout(location = 2) in vec2 uv;\nlayout(location = 3) in vec3 body;\nlayout(location = 4) in vec3 color;\nuniform mat4 uProj;\nout vec2 vUv;\nout vec3 vColor;\nvoid main(){\n  vUv = uv;\n  vColor = color;\n  gl_Position = uProj * vec4(body.xy + position.xy * body.z * 2.0, 0.0, 1.0);\n}''', '''\nin vec2 vUv;\nin vec3 vColor;\nout vec4 fragColor;\nvoid main(){\n  float d = length(vUv - 0.5) * 2.0;\n  if (d > 1.0) discard;\n  fragColor = vec4(vColor * (1.3 - 0.7 * d), 1.0);\n}''')\n  bodies = gpu.instances(\"body:3 color:3\", [])\n  px = uiWidth / 2f\n  py = uiHeight - 40f\n}\n\nvoid tick(Float delta){\n  if (over) {\n    if (keysDown.contains(KeyEvent.VK_SPACE)) { rocks.clear(); score = 0; over = false }\n    return\n  }\n  float speed = 260f * delta\n  if (keysDown.contains(KeyEvent.VK_LEFT)) px -= speed\n  if (keysDown.contains(KeyEvent.VK_RIGHT)) px += speed\n  px = Math.max(12f, Math.min((float) uiWidth - 12f, px))\n  spawn -= delta\n  if (spawn <= 0) {\n    spawn = Math.max(0.12f, 0.6f - score / 120f)\n    rocks << ([rnd.nextFloat() * uiWidth, -20f, 8f + rnd.nextFloat() * 14f, 90f + rnd.nextFloat() * 120f + score * 2f] as float[])\n  }\n  for (float[] r : rocks) r[1] += r[3] * delta\n  rocks.removeAll { it[1] > uiHeight + 30 }\n  for (float[] r : rocks) if (Math.hypot(r[0] - px, r[1] - py) < r[2] + 10) over = true\n  score += delta\n}\n\nvoid render(Gpu gpu){\n  gpu.draw(sky)\n  def data = [px, py, 12f, 0.3f, 0.9f, 1f]\n  for (float[] r : rocks) data.addAll([r[0], r[1], r[2], 0.75f, 0.45f, 0.3f])\n  bodies.update(data)\n  sprite.set(\"uProj\", Mat4.ortho(0, gpu.width / gpu.resolutionScale, gpu.height / gpu.resolutionScale, 0, -1, 1))\n  gpu.draw(sprite, gpu.quad(), bodies)\n}\n\nvoid draw(Graphics2D g){\n  g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)\n  g.setColor(Color.WHITE)\n  g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16))\n  g.drawString(\"Score \" + (int) score, 12, 24)\n  if (over) g.drawString(\"Game over - press Space\", (int) (uiWidth / 2 - 95), (int) (uiHeight / 2))\n}"
+set @canvas "script" "import groovy.transform.Field\n@Field Shader sky, sprite\n@Field Instances bodies\n@Field float px = 0, py = 0\n@Field java.util.List<float[]> rocks = []\n@Field float spawn = 0, score = 0\n@Field boolean over = false\n@Field Random rnd = new Random()\n\nvoid setup(Gpu gpu){\n  sky = gpu.shader('''\nin vec2 uv;\nout vec4 fragColor;\nuniform float uTime;\nfloat hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }\nvoid main(){\n  vec2 cell = floor((gl_FragCoord.xy + vec2(0.0, uTime * 60.0)) / 3.0);\n  float star = step(0.996, hash(cell));\n  fragColor = vec4(mix(vec3(0.01, 0.02, 0.06), vec3(0.06, 0.02, 0.1), uv.y) + star, 1.0);\n}''')\n  sprite = gpu.shader('''\nlayout(location = 0) in vec3 position;\nlayout(location = 2) in vec2 uv;\nlayout(location = 3) in vec3 body;\nlayout(location = 4) in vec3 color;\nuniform mat4 uProj;\nout vec2 vUv;\nout vec3 vColor;\nvoid main(){\n  vUv = uv;\n  vColor = color;\n  gl_Position = uProj * vec4(body.xy + position.xy * body.z * 2.0, 0.0, 1.0);\n}''', '''\nin vec2 vUv;\nin vec3 vColor;\nout vec4 fragColor;\nvoid main(){\n  float d = length(vUv - 0.5) * 2.0;\n  if (d > 1.0) discard;\n  fragColor = vec4(vColor * (1.3 - 0.7 * d), 1.0);\n}''')\n  bodies = gpu.instances(\"body:3 color:3\", [])\n  px = uiWidth / 2f\n  py = uiHeight - 40f\n}\n\nvoid tick(Float delta){\n  if (over) {\n    if (input.pressed('key:SPACE|south|start')) { rocks.clear(); score = 0; over = false }\n    return\n  }\n  float speed = 260f * delta\n  px += (float) (speed * input.axis('-key:LEFT|key:RIGHT|-dpadLeft|dpadRight|leftX|steering'))\n  px = Math.max(12f, Math.min((float) uiWidth - 12f, px))\n  spawn -= delta\n  if (spawn <= 0) {\n    spawn = Math.max(0.12f, 0.6f - score / 120f)\n    rocks << ([rnd.nextFloat() * uiWidth, -20f, 8f + rnd.nextFloat() * 14f, 90f + rnd.nextFloat() * 120f + score * 2f] as float[])\n  }\n  for (float[] r : rocks) r[1] += r[3] * delta\n  rocks.removeAll { it[1] > uiHeight + 30 }\n  for (float[] r : rocks) if (Math.hypot(r[0] - px, r[1] - py) < r[2] + 10) over = true\n  score += delta\n}\n\nvoid render(Gpu gpu){\n  gpu.draw(sky)\n  def data = [px, py, 12f, 0.3f, 0.9f, 1f]\n  for (float[] r : rocks) data.addAll([r[0], r[1], r[2], 0.75f, 0.45f, 0.3f])\n  bodies.update(data)\n  sprite.set(\"uProj\", Mat4.ortho(0, gpu.width / gpu.resolutionScale, gpu.height / gpu.resolutionScale, 0, -1, 1))\n  gpu.draw(sprite, gpu.quad(), bodies)\n}\n\nvoid draw(Graphics2D g){\n  g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)\n  g.setColor(Color.WHITE)\n  g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16))\n  g.drawString(\"Score \" + (int) score, 12, 24)\n  if (over) g.drawString(input.activeDevice == 'keyboard' ? \"Game over - press Space\" : \"Game over - press Start\", (int) (uiWidth / 2 - 95), (int) (uiHeight / 2))\n}"
 # Test: run_graph with keep_running, ui_playtest with the canvas ref and steps [{"keys":["left"],"ms":400},{"keys":[],"ms":200},{"keys":["right"],"ms":400}], compare the frames, and check @canvas "exception_log".
 **************************
 Current Graph:

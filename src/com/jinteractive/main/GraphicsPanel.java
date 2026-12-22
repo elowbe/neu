@@ -11,6 +11,8 @@ import java.awt.GraphicsEnvironment;
 import java.awt.IllegalComponentStateException;
 import java.awt.Point;
 import java.awt.RenderingHints;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.KeyListener;
 import java.awt.geom.AffineTransform;
@@ -42,6 +44,7 @@ import org.codehaus.groovy.runtime.StackTraceUtils;
 import com.jinteractive.render.vulkan.VulkanPanelRenderer;
 
 import com.jinteractive.gui.Column;
+import com.jinteractive.gui.CanvasDisplay;
 import com.jinteractive.gui.Display;
 import com.jinteractive.gui.InputDisplay;
 import com.jinteractive.gui.LanguageDefinition;
@@ -51,6 +54,7 @@ import com.jinteractive.gui.Row;
 import com.jinteractive.gui.Settings;
 import com.jinteractive.gui.keyboard.KeyboardDisplay;
 import com.jinteractive.gui.nodes.Node;
+import com.jinteractive.input.InputSource;
 import com.jinteractive.math.Vector2D;
 import com.jinteractive.gui.FileDropTarget;
 
@@ -91,6 +95,16 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 	float frames;
 	public boolean drawGrid = true;
 	private InputController input = new InputController(this);
+	private final InputSource gameInput = new InputSource();
+
+	/** Panel-scoped graph input. A canvas has its own source for focus and playtesting. */
+	public InputSource getGameInput() {
+		return gameInput;
+	}
+
+	public boolean hasInputFocus() {
+		return GraphicsEnvironment.isHeadless() || isFocusOwner();
+	}
 	/** Pointer capture (hidden cursor + relative movement) for displays on this panel. */
 	private final PointerLock pointerLock = new PointerLock(this);
 	/**
@@ -287,6 +301,18 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 		LanguageDefinition.init();
 		this.targetFPS = targetFPS;
 		setFocusable(true);
+		gameInput.setFocused(hasInputFocus());
+		addFocusListener(new FocusAdapter() {
+			@Override public void focusGained(FocusEvent event) {
+				gameInput.setFocused(true);
+			}
+
+			@Override public void focusLost(FocusEvent event) {
+				gameInput.setFocused(false);
+				if (Display.getFocused() instanceof CanvasDisplay canvas && canvas.graphicsPanel == GraphicsPanel.this)
+					canvas.clearInput();
+			}
+		});
 		addKeyListener(this);
 		addKeyListener(new Keyboard());
 
@@ -924,6 +950,10 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 		// host's single-key shortcuts (Delete removing a selection, F-keys) do not fire while typing
 		// into it. Shortcuts with Ctrl/Cmd still reach the host as well.
 		Display focused = Display.getFocused();
+		// Do not feed text typed into editors or chat boxes to a running graph.
+		if (e.getID() == KeyEvent.KEY_RELEASED) gameInput.key(e.getKeyCode(), false);
+		if (e.getID() == KeyEvent.KEY_PRESSED && (focused == null || !(focused instanceof KeyListener)
+				|| focused instanceof CanvasDisplay)) gameInput.key(e.getKeyCode(), true);
 		if (focused instanceof KeyListener owner && focused.graphicsPanel == this && focused.ownsKeyboard()
 				&& !e.isControlDown() && !e.isMetaDown()) {
 			try {

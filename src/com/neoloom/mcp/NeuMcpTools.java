@@ -538,7 +538,7 @@ public final class NeuMcpTools {
 		}
 		List<String> chosen = query.isEmpty() ? all.subList(0, Math.min(8, all.size()))
 				: rank(all, query, 6, example -> instructionsOf(example));
-		if (query.toLowerCase(Locale.ROOT).matches(".*\\b(driving|racing|racetrack|loft|road|vehicle)\\b.*")) {
+		if (query.toLowerCase(Locale.ROOT).matches(".*\\b(driving|racing|racetrack|loft|road|vehicle|steering|pedals?|logitech|trueforce|ffb|force feedback)\\b.*")) {
 			out.insert(0, CanvasExamples.drivingReference(project));
 		}
 		out.append("=== Examples").append(query.isEmpty() ? "" : " matching '" + query + "'").append(" ===\n");

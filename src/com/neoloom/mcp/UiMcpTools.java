@@ -44,6 +44,7 @@ import com.jinteractive.gui.ContainerDisplay;
 import com.jinteractive.gui.Display;
 import com.jinteractive.gui.SpaceDisplay;
 import com.jinteractive.gui.ValuableDisplay;
+import com.jinteractive.input.Controller;
 import com.jinteractive.main.Camera;
 import com.jinteractive.main.GraphicsPanel;
 import com.jinteractive.main.InputController;
@@ -185,7 +186,9 @@ public final class UiMcpTools {
 				action(), this::pressKey));
 
 		server.addTool(new Tool("ui_playtest", "Play a sequence on a live UiCanvas",
-				"Clicks the canvas to focus it if needed. Holds simultaneous keys across game ticks. Returns a "
+				"Focuses the canvas and holds keys and optional simulated controllers across game ticks. "
+						+ "When any step specifies controllers, each step replaces the devices for this canvas only "
+						+ "(omitted or [] disconnects them). Physical devices resume at the end. Returns a "
 						+ "cropped frame before and after each step, optional script telemetry from globals['playtest'], "
 						+ "and node errors. Keys shared by consecutive steps stay down. All are released at the end.",
 				schema(new JSONObject().put("target", prop("string", "UiCanvas ref from ui_snapshot."))
@@ -193,6 +196,15 @@ public final class UiMcpTools {
 								.put("minItems", 1).put("maxItems", 3).put("items", schema(new JSONObject()
 										.put("keys", prop("array", "0–6 keys as in ui_press_key. Empty means coast.")
 												.put("items", new JSONObject().put("type", "string")).put("maxItems", 6))
+										.put("controllers", prop("array", "Virtual devices for this step. Use keys=[] for controller alone.")
+												.put("items", schema(new JSONObject()
+														.put("slot", prop("integer", "Player slot, starting at 1.").put("minimum", 1))
+														.put("type", prop("string", "Device type, default gamepad.")
+																.put("enum", List.of("gamepad", "wheel", "pedals", "joystick")))
+														.put("axes", prop("object", "leftX, leftY, rightX, rightY, steering or axis0 in -1..1. lt, rt, throttle, brake, clutch in 0..1.")
+																.put("additionalProperties", new JSONObject().put("type", "number")))
+														.put("buttons", prop("array", "Held buttons, e.g. south, start, dpadLeft, button0.")
+																.put("items", new JSONObject().put("type", "string"))), "slot")))
 										.put("ms", prop("integer", "Duration in milliseconds, 40–3000.")
 												.put("minimum", 40).put("maximum", 3000)), "keys", "ms")))
 						.put("screenshots", prop("boolean", "Include the frames (default true).")), "target", "steps"),
@@ -433,7 +445,33 @@ public final class UiMcpTools {
 		});
 	}
 
-	private record Step(Map<Integer, Character> keys, int ms) {
+	private record Step(Map<Integer, Character> keys, List<Controller> controllers, int ms) {
+		private static List<Controller> controllers(JSONArray devices) {
+			Map<Integer, Controller> ordered = new java.util.TreeMap<>();
+			for (int i = 0; i < devices.length(); i++) {
+				JSONObject device = devices.getJSONObject(i);
+				int slot = device.getInt("slot");
+				if (!(device.get("slot") instanceof Number n) || n.doubleValue() != slot || ordered.containsKey(slot))
+					throw new IllegalArgumentException("Each controller needs a unique positive integer slot.");
+				Map<String, Number> axes = new LinkedHashMap<>();
+				if (device.has("axes")) {
+					JSONObject values = device.getJSONObject("axes");
+					for (String key : values.keySet()) {
+						if (!(values.get(key) instanceof Number value))
+							throw new IllegalArgumentException("Expected a numeric axis: " + key);
+						axes.put(key, value);
+					}
+				}
+				List<String> buttons = new ArrayList<>();
+				if (device.has("buttons")) {
+					JSONArray names = device.getJSONArray("buttons");
+					for (int j = 0; j < names.length(); j++) buttons.add(names.getString(j));
+				}
+				ordered.put(slot, Controller.virtual(slot, device.optString("type", "gamepad"), axes, buttons));
+			}
+			return List.copyOf(ordered.values());
+		}
+
 		static List<Step> parse(JSONArray steps) {
 			if (steps.isEmpty() || steps.length() > 3) {
 				throw new IllegalArgumentException("Give 1–3 steps.");
@@ -455,7 +493,7 @@ public final class UiMcpTools {
 						throw new IllegalArgumentException("Unknown or duplicate key: " + name);
 					}
 				}
-				parsed.add(new Step(keys, ms));
+				parsed.add(new Step(keys, step.has("controllers") ? controllers(step.getJSONArray("controllers")) : null, ms));
 			}
 			return parsed;
 		}
@@ -474,17 +512,19 @@ public final class UiMcpTools {
 			return ToolResult.error("Target a live UiCanvas from ui_snapshot.");
 		}
 		ensureNotCancelled(context);
-		if (!canvas.isFocused()) {
-			clickAt(panel, point, MouseEvent.BUTTON1, false);
-		}
 		Map<Integer, Character> held = new LinkedHashMap<>();
 		List<BufferedImage> frames = new ArrayList<>();
 		StringBuilder out = new StringBuilder("UiCanvas ").append(point.element.ref);
 		boolean capture = arguments.optBoolean("screenshots", true);
+		boolean simulate = steps.stream().anyMatch(step -> step.controllers != null);
+		canvas.getInputSource().setFeedbackBlocked(true);
 		try {
+			if (!canvas.isFocused()) {
+				clickAt(panel, point, MouseEvent.BUTTON1, false);
+			}
 			for (int i = 0; i <= steps.size(); i++) {
 				ensureNotCancelled(context);
-				if (!graph.isRunning || canvas.isDestroyed() || !canvas.isFocused()) {
+				if (!graph.isRunning || canvas.isDestroyed() || !canvas.acceptsInput()) {
 					return ToolResult.error("Canvas stopped or lost keyboard focus. Check ui_snapshot.");
 				}
 				out.append("\n").append(i == 0 ? "Before" : "After " + arguments.getJSONArray("steps").get(i - 1));
@@ -499,15 +539,21 @@ public final class UiMcpTools {
 					break;
 				}
 				Step step = steps.get(i);
+				if (simulate) canvas.getInputSource().simulate(step.controllers == null ? List.of() : step.controllers);
 				changeKeys(canvas, held, step.keys);
 				long end = System.nanoTime() + step.ms * 1_000_000L;
-				while (System.nanoTime() < end && graph.isRunning && !canvas.isDestroyed() && canvas.isFocused()) {
+				while (System.nanoTime() < end && graph.isRunning && !canvas.isDestroyed() && canvas.acceptsInput()) {
 					ensureNotCancelled(context);
 					Thread.sleep(Math.clamp((end - System.nanoTime()) / 1_000_000L, 1, FRAME_MS));
 				}
 			}
 		} finally {
-			changeKeys(canvas, held, Map.of());
+			try {
+				if (simulate) canvas.getInputSource().simulate(null);
+				changeKeys(canvas, held, Map.of());
+			} finally {
+				if (graph.isRunning && !canvas.isDestroyed()) canvas.getInputSource().setFeedbackBlocked(false);
+			}
 		}
 		List<String> errors = NeuMcpTools.collectErrors(graph);
 		out.append(errors.isEmpty() ? "\nNo node errors." : "\n" + String.join("\n", errors));
@@ -524,12 +570,14 @@ public final class UiMcpTools {
 		onEdt(() -> {
 			for (int code : new ArrayList<>(held.keySet())) {
 				if (!next.containsKey(code)) {
-					canvas.canvas.keyUp(new KeyEvent(canvas.graphicsPanel, KeyEvent.KEY_RELEASED,
-							System.currentTimeMillis(), 0, code, held.remove(code)));
+					KeyEvent event = new KeyEvent(canvas.graphicsPanel, KeyEvent.KEY_RELEASED,
+							System.currentTimeMillis(), 0, code, held.remove(code));
+					if (canvas.isFocused()) canvas.keyReleased(event);
+					else if (canvas.canvas != null && !canvas.isDestroyed()) canvas.canvas.keyUp(event);
 				}
 			}
 			for (var key : next.entrySet()) {
-				if (!canvas.isFocused() || canvas.isDestroyed()) {
+				if (!canvas.acceptsInput() || canvas.isDestroyed()) {
 					throw new IllegalStateException("Canvas lost focus.");
 				}
 				if (held.putIfAbsent(key.getKey(), key.getValue()) == null) {

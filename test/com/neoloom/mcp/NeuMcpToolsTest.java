@@ -133,12 +133,19 @@ public final class NeuMcpToolsTest {
 				String prompt = NeuMcpAgentService.systemPrompt(project, false, "localhost");
 				check(prompt.contains("gpu.pbr()") && prompt.contains("prefer tessellated displacement over parallax")
 						&& prompt.contains("heightTexture: heightMap, tessellation:"), "Agent prefers PBR displacement");
+				check(prompt.contains("input.pressed(") && prompt.contains("input.activeDevice")
+						&& prompt.contains("WheelFeedback.engage") && prompt.contains("feedbackEnabled && driving")
+						&& prompt.contains("canTrueForce()")
+						&& prompt.contains("WheelInput") && prompt.contains("InputAction") && prompt.contains("\"controllers\""),
+						"Missing game input and playtest instructions");
 			}
 			CallResult canvas = client.callTool("describe_node_type", new JSONObject().put("type", "UiCanvas"), timeout);
 			check(!canvas.isError() && canvas.text().contains("gpu.art(") && canvas.text().contains("gpu.sprites(")
 					&& canvas.text().contains("gpu.lit(") && canvas.text().contains("gpu.pbr()")
 					&& canvas.text().contains("pbr.render {") && canvas.text().contains("Prefer tessellation"), "Canvas drawing helpers are visible to agents");
-			for (String[] lookup : new String[][] { { "gpu illustrated sprites", "gpu.sprites(" },
+			for (String[] lookup : new String[][] { { "controller input nodes", "create InputAction" },
+					{ "TRUEFORCE", "input.wheelFeedback(" }, { "force feedback", "create WheelFeedback" },
+					{ "logitech pedals", "input.axis(" }, { "gpu illustrated sprites", "gpu.sprites(" },
 					{ "gpu lit studio", "gpu.lit(" }, { "gpu pbr", "gpu.pbr()" } }) {
 				CallResult example = client.callTool("magichand_reference", new JSONObject().put("query", lookup[0]), timeout);
 				check(!example.isError() && example.text().contains(lookup[1]), "Canvas reference lookup for " + lookup[0]);

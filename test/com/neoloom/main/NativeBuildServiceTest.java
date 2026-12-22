@@ -104,6 +104,12 @@ public final class NativeBuildServiceTest {
 						"io/github/classgraph/ClassGraph.class", "GeistMono-Medium.ttf", "META-INF/neu/LICENSE",
 						"linux/x64/org/lwjgl/liblwjgl.so", "windows/x64/org/lwjgl/lwjgl.dll",
 						"macos/arm64/org/lwjgl/liblwjgl.dylib", "linux/x64/org/lwjgl/glfw/libglfw.so",
+						"com/jinteractive/input/GameInput.class", "com/loom/graph/nodes/InputActionNode.class",
+						"com/loom/graph/nodes/WheelFeedbackNode.class", "com/jinteractive/input/TrueForce.class",
+						"org/lwjgl/sdl/SDLHaptic.class", "org/lwjgl/sdl/SDLHIDAPI.class",
+						"org/lwjgl/sdl/SDLJoystick.class", "linux/x64/org/lwjgl/sdl/libSDL3.so",
+						"macos/arm64/org/lwjgl/sdl/libSDL3.dylib", "macos/x64/org/lwjgl/sdl/libSDL3.dylib",
+						"windows/x64/org/lwjgl/sdl/SDL3.dll",
 						"linux/x64/org/lwjgl/opengl/liblwjgl_opengl.so" }) {
 					check(runtime.getEntry(entry) != null, "graph runtime must bundle " + entry);
 				}

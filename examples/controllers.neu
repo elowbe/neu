@@ -1,0 +1,116 @@
+{
+  "nodes": [
+    {
+      "id": 1,
+      "class": "com.loom.graph.nodes.UiWindowNode",
+      "properties": {
+        "x": -635,
+        "y": -175,
+        "quick_title": "Controller test",
+        "quick_resizable": true,
+        "quick_x": -370,
+        "quick_y": -230
+      },
+      "attributes": []
+    },
+    {
+      "id": 2,
+      "class": "com.loom.graph.nodes.UiCanvasNode",
+      "properties": {
+        "x": -304,
+        "y": -175,
+        "quick_width": 740,
+        "quick_height": 464,
+        "quick_script": "// Focus the canvas and move any device. Brackets select a slot, Tab advances through raw axes.\n@Field int selected = 0, first = 0, feedbackWheel = 0\n@Field boolean useTrueForce = false\n@Field Color paper = new Color(0xEAF2F5), muted = new Color(0x98ACBC)\n@Field Color mint = new Color(0x67E9BC), blue = new Color(0x77BAFF), track = new Color(0x273541)\n@Field Font mono = new Font(Font.MONOSPACED, Font.PLAIN, 14)\n@Field Font title = new Font(Font.SANS_SERIF, Font.BOLD, 23)\n\nvoid tick(Float delta) {\n    def pads = input.controllers\n    if (!pads) { selected = first = feedbackWheel = 0; return }\n    int i = pads.findIndexOf { it.slot() == selected }\n    if (i < 0) i = 0\n    if (input.pressed('key:CLOSE_BRACKET|rb')) i = (i + 1) % pads.size()\n    if (input.pressed('key:OPEN_BRACKET|lb')) i = (i + pads.size() - 1) % pads.size()\n    def pad = pads[i]\n    if (pad.slot() != selected) {\n        if (selected > 0) input.stopWheelFeedback(selected)\n        first = feedbackWheel = 0\n    }\n    selected = pad.slot()\n    if (input.pressed('key:TAB')) first += 8\n    if (first >= pad.axisCount()) first = 0\n    // Tap a mode key again to stop. A different wheel starts with feedback off.\n    boolean center = input.pressed('key:F') && pad.canForceFeedback()\n    boolean texture = input.pressed('key:T') && pad.canTrueForce()\n    if (center || texture) {\n        boolean sameMode = feedbackWheel == pad.id() && useTrueForce == texture\n        feedbackWheel = sameMode ? 0 : pad.id()\n        useTrueForce = texture\n    }\n    if (feedbackWheel == pad.id() && (useTrueForce ? pad.canTrueForce() : pad.canForceFeedback())) {\n        if (!useTrueForce && pad.feedbackMode() == 'g920') {\n            // A pure spring uses the G920's onboard centering effect.\n            input.wheelFeedback(selected, [spring: 1d, gain: 0.16d])\n        } else {\n            input.wheelFeedback(selected, [spring: 0.35, damper: 0.15, gain: 0.08,\n                trueForce: useTrueForce, frequency: 80, vibration: 0.4])\n        }\n    } else {\n        feedbackWheel = 0\n        input.stopWheelFeedback(selected)\n    }\n}\n\nvoid label(Graphics2D g, String s, int x, int y, Color ink) {\n    g.color = ink\n    g.drawString(s, x, y)\n}\n\nvoid meter(Graphics2D g, String name, double value, boolean signed, int x, int y, Color ink) {\n    label(g, name, x, y, paper)\n    int start = x + 85, w = 164\n    int origin = signed ? w.intdiv(2) : 0\n    int end = origin + (int) Math.round(value * (w - origin))\n    g.color = track\n    g.fillRoundRect(start, y-9, w, 8, 6, 6)\n    g.color = ink\n    g.fillRect(start + Math.min(origin,end), y-9, Math.abs(end-origin), 8)\n    if (signed) g.drawLine(start+origin, y-12, start+origin, y+1)\n    label(g, String.format(Locale.ROOT, '%+.3f', value), x+262, y, ink)\n}\n\nvoid draw(Graphics2D g) {\n    g.color = new Color(0x111B24)\n    g.fillRect(0,0,uiWidth as int,uiHeight as int)\n    double scale = Math.min(uiWidth / 740d, uiHeight / 464d)\n    g.translate((uiWidth-740*scale)/2d, (uiHeight-464*scale)/2d)\n    g.scale(scale,scale)\n    def pads = input.controllers\n    def pad = input.controller(selected)\n    g.font = title\n    label(g, 'Input monitor', 28, 42, paper)\n    g.font = mono\n    label(g, 'Last input   ' + input.activeDevice.toUpperCase() + (input.activeSlot ? '  /  ' + input.activeSlot : ''), 445, 39, mint)\n    label(g, 'Keys   ' + (input.keys.collect { KeyEvent.getKeyText(it) }.join('  ') ?: '–').take(72), 28, 77, muted)\n    meter(g,'Turn',input.axis('-key:A|key:D|-dpadLeft|dpadRight|leftX|steering'),true,28,115,mint)\n    meter(g,'Throttle',input.axis('key:W|rt|throttle'),false,396,115,mint)\n    meter(g,'Brake',input.axis('key:SPACE|lt|brake'),false,28,151,mint)\n    meter(g,'Clutch',input.axis('key:C|clutch'),false,396,151,mint)\n    g.color = track\n    g.drawLine(28,178,712,178)\n    if (!pad.connected()) {\n        label(g, uiDisplay.acceptsInput() ? 'Connect a controller or try A, D, W, Space and C.' : 'Click this canvas to focus it.', 28, 224, paper)\n        label(g, input.error.take(80), 28, 258, blue)\n        return\n    }\n    label(g, 'Slot ' + selected + '   ' + pad.name().take(48), 28, 211, paper)\n    label(g, pads.size() + ' connected', 606, 211, muted)\n    for (int i=first; i<Math.min(first+8,pad.axisCount()); ++i) {\n        int offset = i-first\n        meter(g, 'axis'+i, pad.axis('axis'+i), true, offset<4 ? 28 : 396, 249+31*(offset%4), blue)\n    }\n    label(g, 'Held   ' + (pad.buttons().sort().join('  ') ?: '–').take(76), 28, 383, paper)\n    label(g, '[ ] or LB/RB   Switch device       Tab   More axes', 28, 406, muted)\n    if (pad.type() == 'wheel') {\n        String ffb = pad.canForceFeedback() ? 'F   Centering' : 'FFB unavailable'\n        String tf = pad.canTrueForce() ? 'T   TRUEFORCE' : 'TRUEFORCE unavailable'\n        label(g, ffb + '       ' + tf + '       Mode   ' + pad.feedbackMode(), 28, 429, mint)\n        String note = pad.feedbackError() ?: (pad.canForceFeedback() || pad.canTrueForce() ? 'Press a mode key to start. Press it again to stop.' : 'Check PC mode, wheel drivers and USB permissions.')\n        label(g, note.take(80), 28, 450, muted)\n    } else {\n        label(g, 'V or player 1 west button   Test player 1 vibration', 28, 431, muted)\n    }\n}\n"
+      },
+      "attributes": [
+        {
+          "label": "parent",
+          "type": "com.jinteractive.gui.Display",
+          "ioState": "input",
+          "required": false,
+          "connected": {
+            "nodeID": 1,
+            "label": "ui"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "class": "com.loom.graph.nodes.InputDevicesNode",
+      "properties": {
+        "x": 36,
+        "y": -450,
+        "quick_slot": 1
+      },
+      "attributes": [
+        {
+          "label": "canvas",
+          "type": "com.jinteractive.gui.Display",
+          "ioState": "input",
+          "required": false,
+          "connected": {
+            "nodeID": 2,
+            "label": "ui"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "class": "com.loom.graph.nodes.InputActionNode",
+      "properties": {
+        "x": 36,
+        "y": 180,
+        "quick_slot": 1,
+        "quick_binding": "key:V|west"
+      },
+      "attributes": [
+        {
+          "label": "canvas",
+          "type": "com.jinteractive.gui.Display",
+          "ioState": "input",
+          "required": false,
+          "connected": {
+            "nodeID": 2,
+            "label": "ui"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "class": "com.loom.graph.nodes.ControllerRumbleNode",
+      "properties": {
+        "x": 411,
+        "y": -114,
+        "quick_low": 0.25,
+        "quick_high": 0.35,
+        "quick_ms": 160
+      },
+      "attributes": [
+        {
+          "label": "device",
+          "type": "java.lang.Object",
+          "ioState": "input",
+          "required": true,
+          "connected": {
+            "nodeID": 3,
+            "label": "device"
+          }
+        },
+        {
+          "label": "trigger",
+          "type": "java.lang.Boolean",
+          "ioState": "input",
+          "required": true,
+          "connected": {
+            "nodeID": 4,
+            "label": "down"
+          }
+        }
+      ]
+    }
+  ]
+}

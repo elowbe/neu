@@ -9,6 +9,8 @@ import java.awt.geom.AffineTransform;
 import java.util.EnumSet;
 import java.util.Locale;
 
+import com.jinteractive.input.GameInput;
+import com.jinteractive.input.InputSource;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.main.Camera;
 import com.jinteractive.main.GraphicsPanel;
@@ -55,6 +57,9 @@ public class CanvasDisplay extends Display implements KeyListener {
 	}
 
 	public Canvas canvas;
+	private final InputSource inputSource = new InputSource();
+	private final InputSource.Reader inputReader = inputSource.open();
+	private volatile GameInput input = GameInput.EMPTY;
 	/** Buttons pressed inside the canvas, so their release is delivered even if the mouse left it. */
 	private final EnumSet<ButtonType> pressedButtons = EnumSet.noneOf(ButtonType.class);
 	public volatile MouseCapture mouseCapture = MouseCapture.OFF;
@@ -96,8 +101,28 @@ public class CanvasDisplay extends Display implements KeyListener {
 	public void think(Float delta) {
 		updatePointerDelta();
 		if (canvas != null) {
+			inputSource.setFocused(acceptsInput());
+			input = inputReader.read();
 			canvas.tick(delta);
 		}
+	}
+
+	/** The same immutable frame is available to tick, draw and the GPU worker. */
+	public GameInput getInput() {
+		return input;
+	}
+
+	public InputSource getInputSource() {
+		return inputSource;
+	}
+
+	public boolean acceptsInput() {
+		return isFocused() && isEnabled() && graphicsPanel.hasInputFocus();
+	}
+
+	public void clearInput() {
+		inputSource.setFocused(false);
+		if (canvas != null) canvas.inputLost();
 	}
 
 	// ------------------------------------------------------------------
@@ -132,6 +157,8 @@ public class CanvasDisplay extends Display implements KeyListener {
 			filling = false;
 			bounds.size.set(preferredWidth, preferredHeight);
 		} else {
+			// A sole game canvas can be played without first reaching for a mouse.
+			if (!filling && getFocused() == null && isEnabled()) setFocused(this);
 			filling = true;
 			bounds.size.set(width, height);
 		}
@@ -219,8 +246,12 @@ public class CanvasDisplay extends Display implements KeyListener {
 	}
 
 	public void destroy() {
+		if (isDestroyed()) return;
 		graphicsPanel.removeKeyListener(this);
 		graphicsPanel.getPointerLock().release(this);
+		inputSource.setFocused(false);
+		inputReader.close();
+		input = GameInput.EMPTY;
 		super.destroy();
 		if (canvas != null) {
 			canvas.destroy();
@@ -230,6 +261,12 @@ public class CanvasDisplay extends Display implements KeyListener {
 
 	@Override
 	public void onFocus() {
+		inputSource.setFocused(acceptsInput());
+	}
+
+	@Override
+	public void onBlur() {
+		clearInput();
 	}
 
 	@Override
@@ -262,13 +299,16 @@ public class CanvasDisplay extends Display implements KeyListener {
 
 	@Override
 	public void keyPressed(KeyEvent e) {
-		if (canvas != null && isFocused()) {
+		if (canvas != null && acceptsInput()) {
+			inputSource.setFocused(true);
+			inputSource.key(e.getKeyCode(), true);
 			canvas.keyDown(e);
 		}
 	}
 
 	@Override
 	public void keyReleased(KeyEvent e) {
+		inputSource.key(e.getKeyCode(), false);
 		if (canvas != null && isFocused()) {
 			canvas.keyUp(e);
 		}

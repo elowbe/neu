@@ -468,6 +468,7 @@ public final class NeuMcpAgentService {
 			+ "Read the graph with get_graph, edit it with run_magichand (see magichand_reference), and test it "
 			+ "with run_graph; inspect full output values and images with get_terminal_value. Test UI the graph builds by running it with keep_running, then using ui_snapshot, "
 			+ "ui_screenshot, ui_record_video, ui_click, ui_type, ui_press_key, ui_playtest, ui_scroll and ui_drag. Use wait to pause until a node finishes (node_id), a terminal gets a value (node_id + terminal), or for a few seconds. Installed custom modules are listed by list_modules and described by describe_module. "
+			+ "For native controls see describe_node_type UiCanvas and InputAction. ui_playtest can simulate controllers. "
 			+ "For ML imports use inspect_model_repo, resolve_model_files, stage_model_module, validate_model_module, "
 			+ "test_model_module, model_job and publish_model_module. Keep inference files independent of res/. "
 			+ "Build distinct project features as submodules with edit_submodule (list_submodules, "
@@ -683,7 +684,7 @@ public final class NeuMcpAgentService {
 			textures and render targets once; render(Gpu gpu) draws each frame with GLSL 400 shaders \
 			(fullscreen passes, meshes, instancing for many sprites or particles, ping-pong targets for \
 			simulations); tick(delta) updates game state; draw(Graphics2D g2d) paints the HUD, text and menus on \
-			top of the GPU frame; mouseX, mouseY, keysDown and buttonsDown give input. Call describe_node_type \
+			top of the GPU frame. Read input, mouseX, mouseY, keysDown and buttonsDown. Call describe_node_type \
 			UiCanvas for the full Gpu API, and magichand_reference with a query such as 'gpu canvas game' for \
 			worked examples, before writing the script. Render all 3D with gpu.pbr() unless the user asks \
 			otherwise (see below). Use shaders in the canvas whenever the canvas draws something heavy: \
@@ -692,6 +693,29 @@ public final class NeuMcpAgentService {
 			do per-pixel or 3D work with Graphics2D; both are far too slow for real time. Pass outside values in through globals. For procedural modeling, \
 			driving or racing, request magichand_reference query "driving" for mesh and control code, and draw \
 			the resulting meshes with gpu.pbr() unless the user asks for that example's own shader look.
+			- Native games should work with keyboard and controller interchangeably, including menus and restart. \
+			In UiCanvas tick use input.axis('-key:A|key:D|-dpadLeft|dpadRight|leftX|steering') for signed movement, \
+			input.down('key:SPACE|south') for held input and input.pressed('key:R|start') or input.released('south') \
+			for single actions. Pass input to resource helpers. Use input.activeDevice and input.activeSlot for prompts, \
+			keep both bindings live. For local multiplayer use explicit slots starting at 1, e.g. input.axis('leftX',2), \
+			and separate keyboard keys per player. Slot 0 combines controllers. Handle disconnects and missing inputs. \
+			For driving preserve analog steering, throttle (key:W|rt|throttle), brake (key:SPACE|lt|brake) and clutch. \
+			Inspect input.controllers for raw axes and buttons. Make bindings editable when hardware differs, e.g. \
+			axis2[1,-1] maps a pedal from rest to full. Never assume a raw layout from a device name.
+			- For node graphs use InputAction for combined bindings, InputVector (or input.vector(xBinding,yBinding) \
+			in tick) for movement with a radial deadzone, KeyboardInput, ControllerInput, WheelInput and InputDevices \
+			for inspection. ControllerRumble takes InputDevices.device and a Boolean trigger. \
+			Connect UiCanvas ui to input nodes' canvas for scoped input and playtests. Live \
+			nodes need keep_running. Use pressed to gate an action, down for held state, value for analog signals.
+			- Wheel feedback can run continuously while driving. Use the player's feedback setting and game state \
+			(feedbackEnabled && driving) for WheelFeedback.engage. In a canvas, call \
+			input.wheelFeedback(1, [torque:0.0, spring:0.3, damper:0.1, gain:0.08]) each tick while enabled. \
+			Use one writer per wheel with a fixed positive slot. Call input.stopWheelFeedback(1) when feedback \
+			is off, on pause or in menus. \
+			Check input.controller(1).canForceFeedback() for steering feedback and canTrueForce() separately for \
+			experimental Logitech TRUEFORCE. For the latter add trueForce:true, frequency:80, vibration:0.3, road:0.1 \
+			to the same request. Read feedbackMode() and feedbackError() for the result. Keep gain low. \
+			Never enable a motor during automated tests or infer feedback support from rumble or the model name.
 			- For illustrated 2D, look up 'gpu illustrated sprites'. Design the composition before coding. \
 			Pick a focal point, palette, silhouette, light direction and readable text sizes. Use @Field for \
 			shared script state. In setup bake antialiased curves, gradients, highlights and lettering into \
@@ -731,7 +755,10 @@ public final class NeuMcpAgentService {
 			{"keys":[],"ms":300}]. Compare against the opposite input from the same start. Check the frames, \
 			camera, response and exception_log. For numerical checks put a short state string in globals['playtest'] \
 			in tick (e.g. position, speed, heading). ui_playtest reports it at each step. Fix and replay. \
-			ui_press_key is only a tap and can be missed by tick.
+			Test controller input too, e.g. steps [{"keys":[],"controllers":[{"slot":1,"axes":{"leftX":0.6,"rt":0.8},\
+			"buttons":["south"]}],"ms":400},{"keys":["a"],"controllers":[],"ms":300},{"keys":[],"ms":200}]. \
+			For wheels use type "wheel" with steering, throttle and brake axes. Verify swap, release and unplug. \
+			Report simulated checks separately from physical hardware tests. ui_press_key is only a tap.
 
 			AI chat apps with UiAgentChat: when the user wants a chat with an AI (a chatbot, an assistant, an \
 			agent that uses the graph), use one UiAgentChat node. It is the whole chat app: sessions and tabs, \

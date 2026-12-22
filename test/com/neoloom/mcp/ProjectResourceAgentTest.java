@@ -144,13 +144,18 @@ public final class ProjectResourceAgentTest {
 				    [track: Res.json('res/canvas/driving/tracks/club.json')])
 				@Field int x = road.centre(0)[0]
 				@Field int starts = 0
+				@Field int jumps = 0
 				void keyDown(KeyEvent e) {
 				    if (e.keyCode == KeyEvent.VK_W) starts++
 				    if (e.keyCode == KeyEvent.VK_ESCAPE) Display.setFocused(null)
 				}
 				void tick(Float delta) {
 				    if (keysDown.contains(KeyEvent.VK_W) && keysDown.contains(KeyEvent.VK_LEFT)) x--
-				    globals['playtest'] = "x=$x starts=$starts held=" + keysDown.size()
+				    if (input.pressed('south', 2)) jumps++
+				    globals['playtest'] = "x=$x starts=$starts held=" + keysDown.size() +
+				        " jumps=$jumps device=$input.activeDevice slot=$input.activeSlot" +
+				        " wheel=" + input.axis('steering', 1, 0) + " throttle=" + input.axis('rt', 2, 0) +
+				        " w=" + input.down('key:W') + " pads=" + input.controllers.size()
 				}
 				void draw(Graphics2D g) {
 				    g.color = Color.RED
@@ -188,6 +193,20 @@ public final class ProjectResourceAgentTest {
 			call(client, "ui_playtest", play.put("steps", new JSONArray().put(steps.get(0))).put("screenshots", false));
 			Thread.sleep(150);
 			check(graph.graph.globalStorage.get("playtest").toString().contains("starts=2 held=0"), "Stuck key");
+			JSONArray pads = new JSONArray("""
+					[{"keys":[],"ms":200,"controllers":[{"slot":1,"type":"wheel","axes":{"steering":-0.75}},
+					   {"slot":2,"buttons":["south"],"axes":{"rt":0.4}}]},
+					 {"keys":["left"],"ms":160,"controllers":[{"slot":2,"buttons":["south"],"axes":{"rt":0.4}}]},
+					 {"keys":[],"ms":160,"controllers":[]}]
+					""");
+			JSONArray bad = new JSONArray(pads.toString());
+			bad.getJSONObject(2).getJSONArray("controllers").put(new JSONObject("{slot:1,axes:{throttle:-1}}"));
+			check(client.callTool("ui_playtest", play.put("steps", bad), TIMEOUT).isError(), "Invalid pedal");
+			String reportPads = call(client, "ui_playtest", play.put("steps", pads));
+			check(reportPads.contains("jumps=1 device=gamepad slot=2 wheel=-0.75 throttle=0.4 w=false pads=2")
+					&& reportPads.contains("jumps=1 device=keyboard slot=0 wheel=0.0 throttle=0.4 w=false pads=1")
+					&& reportPads.contains("jumps=1 device=keyboard slot=0 wheel=0.0 throttle=0.0 w=false pads=0"),
+					"Simultaneous devices, one-shot press, keyboard swap, disconnect: " + reportPads);
 			play.put("steps", new JSONArray("[{keys:['w','escape'],ms:400}]"));
 			var lost = client.callTool("ui_playtest", play, TIMEOUT);
 			check(lost.isError() && lost.text().contains("focus"), lost.text());

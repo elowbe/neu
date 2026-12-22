@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import com.jinteractive.gui.Box;
 import com.jinteractive.gui.Canvas;
 import com.jinteractive.gui.CanvasDisplay;
+import com.jinteractive.input.GameInput;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.math.Vector2D;
 import com.loom.gpu.CanvasGpuRenderer;
@@ -46,7 +47,8 @@ public class UiCanvasNode extends BaseUINode {
                 + "ping-pong simulations, and gpu.pbr(): physically based rendering with metallic-roughness materials, "
                 + "sun/point/spot lights, soft shadows, HDR environment lighting, bloom and tone mapping). Prefer PBR for 3D "
                 + "and tessellation for height-mapped relief. The GPU frame is the background and draw(Graphics2D g2d) paints a 2D overlay "
-                + "(HUD, text) on top. tick(delta) updates state each frame; mouseX/mouseY, mouseDX/mouseDY, keysDown and buttonsDown give input. "
+                + "(HUD, text) on top. tick(delta) updates state each frame. Use input for keyboard, gamepads, joysticks, steering wheels "
+                + "and pedals, plus mouseX/mouseY, mouseDX/mouseDY, keysDown and buttonsDown. "
                 + "mouse-capture (off, click, script) captures the pointer for first-person controls: the cursor is hidden only "
                 + "while the canvas holds the capture, movement arrives as mouseDX/mouseDY without stopping at the screen edge, "
                 + "and Escape releases it (showing the cursor again). "
@@ -158,6 +160,7 @@ public class UiCanvasNode extends BaseUINode {
 		}
 		if (script != null) {
 			script.setProperty("globals", getGraph().globalStorage);
+			script.setProperty("input", GameInput.EMPTY);
 			script.setProperty("keysDown", Collections.unmodifiableSet(keysDown));
 			script.setProperty("buttonsDown", Collections.unmodifiableSet(buttonsDown));
 			script.setProperty("mouseX", 0f);
@@ -232,6 +235,7 @@ public class UiCanvasNode extends BaseUINode {
 				setProperty("uiDisplay", display);
 				setProperty("uiWindow", com.loom.gui.AppWindowDisplay.of(display));
 				setProperty("globals", UiCanvasNode.this.getGraph().globalStorage);
+				setProperty("input", display.getInput());
 				setProperty("mouseX", mouseX);
 				setProperty("mouseY", mouseY);
 				setProperty("mouseDX", display.getPointerDeltaX());
@@ -249,10 +253,7 @@ public class UiCanvasNode extends BaseUINode {
 
 			@Override
 			public void tick(Float delta) {
-				if (!display.isFocused() && !keysDown.isEmpty()) {
-					// Keys released while another display had focus never reach the canvas.
-					keysDown.clear();
-				}
+				if (!display.acceptsInput()) keysDown.clear();
 				if (compiledScript == null)
 					return;
 				setUiSizeProps();
@@ -364,6 +365,12 @@ public class UiCanvasNode extends BaseUINode {
 			}
 
 			@Override
+			public void inputLost() {
+				keysDown.clear();
+				buttonsDown.clear();
+			}
+
+			@Override
 			public void keyDown(KeyEvent e) {
 				keysDown.add(e.getKeyCode());
 				invoke("keyDown", e);
@@ -387,7 +394,6 @@ public class UiCanvasNode extends BaseUINode {
 		};
 
         setUIOutput(display);
-        getGraph().createdDisplays.add(display);
         // Keep node active while the canvas exists (similar to UiButtonNode)
         getAttribute("_sync").setValue("");
         super.execute();
@@ -398,6 +404,8 @@ public class UiCanvasNode extends BaseUINode {
                 break;
             }
         }
+        // On timeout the last canvas may stay visible after its graph stops.
+        display.getInputSource().setFeedbackBlocked(true);
         // Free the GPU context once the graph stops; the last frame stays visible.
         if (gpu != null)
             gpu.close();
@@ -412,6 +420,30 @@ public class UiCanvasNode extends BaseUINode {
 			//   mouseDX, mouseDY  : mouse movement this frame in pixels (raw and unbounded while captured)
 			//   keysDown          : Set<Integer> of held key codes, e.g. keysDown.contains(KeyEvent.VK_LEFT)
 			//   buttonsDown       : Set<ButtonType> of held mouse buttons (LEFT/RIGHT/MIDDLE, without modifiers)
+			//   input             : frozen keyboard + controller state. Read each tick on the focused canvas.
+			//     input.axis('-key:A|key:D|-dpadLeft|dpadRight|leftX|steering')  // -1 left, +1 right
+			//     input.axis('key:W|rt|throttle')   input.axis('key:SPACE|lt|brake')   // 0..1
+			//     def move = input.vector('-key:A|key:D|leftX', '-key:W|key:S|leftY')  // move.x, move.y, radial deadzone
+			//     input.down('key:SPACE|south')   input.pressed('key:R|start')   input.released('south')
+			//     Slot 0 (default) accepts any device. input.axis('leftY', 2) reads player 2, down positive.
+			//     Optional third axis argument overrides deadzone, e.g. input.axis('axis2[1,-1]', 1, 0.04).
+			//     Use [rest,full] to calibrate a pedal. Raw axis0, button0, hat0up start at 0.
+			//     Face positions south/east/west/north (A/B/X/Y), lb rb ls rs back guide start dpadUp,
+			//     leftX leftY rightX rightY lt rt, steering throttle brake clutch. Keys use key:VK_NAME or key:NAME.
+			//     input.signal(binding, slot, deadzone, threshold) gives value, down, pressed, released.
+			//     input.activeDevice and input.activeSlot select prompts. input.controllers lists connected devices.
+			//     def pad = input.controller(1)   // pad.connected(), name, type, axes, buttons, canRumble
+			//     if (input.pressed('south', 1)) pad.rumble(0.3, 0.6, 120)   // low, high, milliseconds
+			//     Use the game's driving state and player settings to refresh feedback each tick.
+			//     def feedback = globals['driving'] && globals['feedbackEnabled']
+			//     def useTrueForce = globals['useTrueForce']
+			//     if (feedback && useTrueForce && pad.canTrueForce())
+			//         input.wheelFeedback(1, [trueForce:true, spring:0.3, damper:0.1, gain:0.08, frequency:80, vibration:0.3, road:0.1])
+			//     else if (feedback && !useTrueForce && pad.canForceFeedback())
+			//         input.wheelFeedback(1, [torque:0.0, spring:0.3, damper:0.1, gain:0.08])
+			//     else input.stopWheelFeedback(1)
+			//     Torque is signed. Set invert:true for reversed output. Check pad.feedbackMode() and pad.feedbackError().
+			//     Missing controls are neutral. Pass input explicitly to Res.script helpers. input.error reports backend errors.
 			//   pointerLocked     : true while the canvas has captured the pointer
 			//   uiWindow          : the UiWindow holding this canvas (or null): uiWindow.mode = "borderless",
 			//                       uiWindow.toggleFullscreen(), uiWindow.toggleMaximized(), uiWindow.fullscreen

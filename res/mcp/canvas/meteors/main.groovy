@@ -11,7 +11,7 @@ void setup(Gpu gpu){
   game.py = uiHeight - 40f
 }
 
-void tick(Float delta) { game.tick(delta, keysDown, uiWidth, uiHeight) }
+void tick(Float delta) { game.tick(delta, input, uiWidth, uiHeight) }
 
 void render(Gpu gpu){
   gpu.draw(sky)
@@ -27,5 +27,5 @@ void draw(Graphics2D g){
   g.setColor(Color.WHITE)
   g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16))
   g.drawString("Score " + (int) game.score, 12, 24)
-  if (game.over) g.drawString("Game over - press Space", (int) (uiWidth / 2 - 95), (int) (uiHeight / 2))
+  if (game.over) g.drawString(input.activeDevice == 'keyboard' ? "Game over - press Space" : "Game over - press Start", (int) (uiWidth / 2 - 95), (int) (uiHeight / 2))
 }

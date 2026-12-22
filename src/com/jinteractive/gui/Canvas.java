@@ -14,4 +14,6 @@ public interface Canvas {
 	public void scroll(int amount);
 	public void keyDown(KeyEvent e);
 	public void keyUp(KeyEvent e);
+	/** The display or its host window lost focus. No matching key-up events are guaranteed. */
+	default void inputLost() {}
 }

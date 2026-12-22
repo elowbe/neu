@@ -3,16 +3,22 @@ package com.jinteractive.main;
 import java.awt.AWTException;
 import java.awt.Cursor;
 import java.awt.GraphicsEnvironment;
+import java.awt.MouseInfo;
 import java.awt.Point;
 import java.awt.Robot;
 import java.awt.Toolkit;
-import java.awt.event.MouseEvent;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.HierarchyEvent;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 import javax.swing.SwingUtilities;
 
 import com.jinteractive.gui.Display;
+import com.jinteractive.gui.Settings;
 import com.jinteractive.math.Vector2D;
 
 /**
@@ -23,13 +29,12 @@ import com.jinteractive.math.Vector2D;
  * {@link #takeDelta(Display)}, with no screen edge to stop it.
  *
  * <p>
- * AWT has no relative mouse input, so the real pointer is moved back to the
- * middle of the panel with {@link Robot} whenever it strays. Events that were
- * already queued when it moved are told apart from those that come after (an
- * event belongs to the side it is nearer to), so no movement is lost or counted
- * twice. If the platform refuses to move the pointer (for example macOS without
- * accessibility permission), deltas keep flowing from the raw positions until
- * the pointer reaches the screen edge.
+ * Where available, a native relative input stream keeps the physical pointer
+ * fixed and accumulates fractional motion until the game consumes it.
+ * Otherwise the pointer is recentered inside the visible part of the owner.
+ * Both mouse events and the frame loop sample the live screen position. This
+ * keeps capture working when an exit is the last event AWT sends and prevents
+ * stale queued events from counting a recenter as user movement.
  *
  * <p>
  * The lock ends when the owner asks, when Escape is pressed, when the window
@@ -37,7 +42,6 @@ import com.jinteractive.math.Vector2D;
  * {@link GraphicsPanel#tick(float)} checks this every frame.
  */
 public final class PointerLock {
-	private static final long WARP_TIMEOUT_NANOS = 250_000_000L;
 	private static final int MAX_FAILED_WARPS = 3;
 	/**
 	 * How long the window may be unfocused or off screen before the lock ends: switching to full screen
@@ -51,20 +55,38 @@ public final class PointerLock {
 	private final GraphicsPanel panel;
 	private final Object stateLock = new Object();
 	private volatile Display owner;
-	private Robot robot;
-	private boolean robotUnavailable;
-	private boolean warpingDisabled;
-	/** Last pointer position seen while locked, in panel coordinates. */
+	private final PointerDevice pointer;
+	private final BooleanSupplier focused;
+	private final AtomicBoolean checkQueued = new AtomicBoolean();
+	/** Screen coordinates, including the effect of our own moves. */
 	private Point last;
-	/** Where the pointer was when it was last moved back to the middle; null when no move is pending. */
-	private Point warpFrom;
-	private Point warpTarget;
-	private long warpStartedNanos;
+	private Point lastTarget;
 	private int failedWarps;
 	private double pendingDX, pendingDY;
+	private volatile RelativeMotion motion;
 
 	PointerLock(GraphicsPanel panel) {
+		this(panel, new DesktopPointer(), () -> {
+			java.awt.Window window = SwingUtilities.getWindowAncestor(panel);
+			return panel.isShowing() && window != null && window.isFocused();
+		});
+	}
+
+	PointerLock(GraphicsPanel panel, PointerDevice pointer, BooleanSupplier focused) {
 		this.panel = panel;
+		this.pointer = pointer;
+		this.focused = focused;
+		// A background or disposed window may stop ticking. Restore the cursor immediately.
+		panel.addFocusListener(new FocusAdapter() {
+			@Override public void focusLost(FocusEvent event) {
+				suspend();
+			}
+		});
+		panel.addHierarchyListener(event -> {
+			if ((event.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0 && !panel.isShowing()) {
+				suspend();
+			}
+		});
 	}
 
 	/** A fully transparent cursor, for displays that hide the pointer. */
@@ -130,12 +152,15 @@ public final class PointerLock {
 		if (display == null || display.isDestroyed() || !display.isEffectivelyVisible() || display.sleeping) {
 			return false;
 		}
-		if (!panel.isShowing() || !isWindowFocused()) {
+		if (!focused.getAsBoolean() || visibleBounds(display) == null) {
 			return false;
 		}
 		synchronized (stateLock) {
-			owner = display;
+			if (owner == display) {
+				return true;
+			}
 			resetTracking();
+			owner = display;
 		}
 		Display.setFocused(display);
 		panel.requestFocusInWindow();
@@ -144,8 +169,8 @@ public final class PointerLock {
 			panel.getInputController().setLockedMousePosition(anchor.x, anchor.y);
 		}
 		panel.setCursor(blankCursor());
-		SwingUtilities.invokeLater(this::warpToCenterIfLocked);
-		return true;
+		checkPointer();
+		return owner == display;
 	}
 
 	/** Releases the lock if {@code display} holds it. */
@@ -185,6 +210,11 @@ public final class PointerLock {
 	 * holder gets the movement; anyone else gets zeros.
 	 */
 	public double[] takeDelta(Display display) {
+		// The render loop can consume native motion without waiting for AWT's screen queries.
+		RelativeMotion stream = motion;
+		if (stream != null && stream.active && display != null && display == owner && stream == motion) {
+			return stream.drain();
+		}
 		synchronized (stateLock) {
 			if (display == null || owner != display) {
 				return new double[] { 0, 0 };
@@ -202,24 +232,24 @@ public final class PointerLock {
 	 * screen.
 	 */
 	public Vector2D anchor() {
-		Display current = owner;
+		Rectangle2D visible = visibleBounds(owner);
+		return visible == null ? null : new Vector2D((float) visible.getCenterX(), (float) visible.getCenterY());
+	}
+
+	private Rectangle2D.Double visibleBounds(Display current) {
 		if (current == null || current.bounds == null || current.getCamera() == null) {
 			return null;
 		}
-		Rectangle2D.Double visible = new Rectangle2D.Double(current.bounds.position.x, current.bounds.position.y,
-				current.bounds.size.x, current.bounds.size.y);
+		Rectangle2D.Double visible = current.bounds.getRectangle();
 		if (current.clip != null) {
 			Rectangle2D.intersect(visible, current.clip, visible);
 		}
-		if (visible.width <= 0 || visible.height <= 0) {
-			visible.setRect(current.bounds.position.x, current.bounds.position.y, current.bounds.size.x,
-					current.bounds.size.y);
-		}
 		Camera camera = current.getCamera();
 		float zoom = Math.max(0.0001f, camera.zoom);
-		float x = (float) ((visible.getCenterX() - camera.x) * zoom + panel.getWidth() / 2f);
-		float y = (float) ((visible.getCenterY() - camera.y) * zoom + panel.getHeight() / 2f);
-		return new Vector2D(x, y);
+		visible.setRect((visible.x - camera.x) * zoom + panel.getWidth() / 2d,
+				(visible.y - camera.y) * zoom + panel.getHeight() / 2d, visible.width * zoom, visible.height * zoom);
+		Rectangle2D.intersect(visible, new Rectangle2D.Double(0, 0, panel.getWidth(), panel.getHeight()), visible);
+		return visible.isEmpty() ? null : visible;
 	}
 
 	/** Ends the lock when its holder or the window can no longer keep it. Called every tick. */
@@ -235,10 +265,12 @@ public final class PointerLock {
 			release(current);
 			return;
 		}
-		if (panel.isShowing() && isWindowFocused()) {
+		if (focused.getAsBoolean()) {
 			windowLostSinceNanos = 0;
+			checkPointer();
 			return;
 		}
+		suspend();
 		long now = System.nanoTime();
 		if (windowLostSinceNanos == 0) {
 			windowLostSinceNanos = now;
@@ -248,139 +280,177 @@ public final class PointerLock {
 		}
 	}
 
-	/** Takes a pointer event (event thread) while locked. */
-	void onPointerEvent(MouseEvent event) {
-		if (owner == null || event == null) {
-			return;
-		}
-		Point p = event.getPoint();
+	private void suspend() {
 		synchronized (stateLock) {
-			if (owner == null) {
-				return;
+			if (motion != null) {
+				motion.close();
+				motion = null;
 			}
-			if (last == null) {
-				last = p;
-				maybeWarp(p);
-				return;
-			}
-			if (warpFrom != null) {
-				if (p.distanceSq(warpTarget) < p.distanceSq(warpFrom)) {
-					// First event after the pointer moved back to the middle.
-					accumulate(p.x - warpTarget.x, p.y - warpTarget.y);
-					warpFrom = null;
-					failedWarps = 0;
-				} else {
-					// Still queued from before the move.
-					accumulate(p.x - last.x, p.y - last.y);
-					if (System.nanoTime() - warpStartedNanos > WARP_TIMEOUT_NANOS) {
-						warpFrom = null;
-						if (++failedWarps >= MAX_FAILED_WARPS) {
-							warpingDisabled = true;
-							System.err.println("Pointer lock: the pointer cannot be moved on this system; "
-									+ "relative movement stops at the screen edge.");
-						}
-					}
-				}
-				last = p;
-				if (warpFrom == null) {
-					maybeWarp(p);
-				}
-				return;
-			}
-			accumulate(p.x - last.x, p.y - last.y);
-			last = p;
-			maybeWarp(p);
+			last = null;
+			pendingDX = pendingDY = 0;
 		}
 	}
 
-	private void accumulate(double dx, double dy) {
-		pendingDX += dx;
-		pendingDY += dy;
+	void onPointerEvent() {
+		RelativeMotion stream = motion;
+		if (stream == null || !stream.active) checkPointer();
+	}
+
+	/** Check immediately on input, and at most once per queued frame on the EDT. */
+	void checkPointer() {
+		if (SwingUtilities.isEventDispatchThread()) {
+			samplePointer();
+		} else if (checkQueued.compareAndSet(false, true)) {
+			SwingUtilities.invokeLater(() -> {
+				checkQueued.set(false);
+				samplePointer();
+			});
+		}
+	}
+
+	private void samplePointer() {
+		Display current = owner;
+		if (current == null || !focused.getAsBoolean()) {
+			return;
+		}
+		Rectangle2D visible = visibleBounds(current);
+		if (visible == null) {
+			release(current);
+			return;
+		}
+		Point origin = new Point();
+		SwingUtilities.convertPointToScreen(origin, panel);
+		Point target = new Point(origin.x + (int) visible.getCenterX(), origin.y + (int) visible.getCenterY());
+		double radius = Math.min(visible.getWidth(), visible.getHeight()) / 4;
+		synchronized (stateLock) {
+			if (owner != current) {
+				return;
+			}
+			panel.getInputController().setLockedMousePosition((float) visible.getCenterX(), (float) visible.getCenterY());
+			try {
+				boolean starting = last == null;
+				Point p = pointer.position();
+				if (starting) motion = pointer.startRelative();
+				boolean recenter;
+				if (motion != null && (starting || motion.active)) {
+					// The disconnected cursor can stay at the click. Moving it can add a
+					// large artificial delta to the next mouse event on macOS.
+					recenter = !visible.contains(p.x - origin.x, p.y - origin.y);
+				} else {
+					if (!starting) {
+						pendingDX += p.x - last.x;
+						pendingDY += p.y - last.y;
+					}
+					recenter = starting || !target.equals(lastTarget) || p.distance(target) >= radius;
+				}
+				last = p;
+				if (recenter && !p.equals(target)) {
+					pointer.move(target);
+					// Check now. Two successive flicks can end at exactly the same pixel.
+					if (pointer.position().equals(p)) {
+						if (++failedWarps >= MAX_FAILED_WARPS) {
+							throw new IllegalStateException("the system ignored cursor movement");
+						}
+						return;
+					}
+					if (motion != null) motion.warped(target.x - p.x, target.y - p.y);
+					last = target;
+				}
+				failedWarps = 0;
+				lastTarget = target;
+				return;
+			} catch (AWTException | RuntimeException e) {
+				System.err.println("Pointer lock: cannot capture the cursor (" + e.getMessage() + ").");
+			}
+		}
+		release(current);
 	}
 
 	private void resetTracking() {
-		last = null;
-		warpFrom = null;
-		warpTarget = null;
-		pendingDX = 0;
-		pendingDY = 0;
+		suspend();
+		lastTarget = null;
 		failedWarps = 0;
+		windowLostSinceNanos = 0;
 	}
 
-	/** Moves the pointer back to the middle once it is far enough out that a fast flick could leave the window. */
-	private void maybeWarp(Point p) {
-		if (warpingDisabled) {
-			return;
-		}
-		Point center = panelCenter();
-		int threshold = Math.max(24, Math.min(panel.getWidth(), panel.getHeight()) / 4);
-		if (p.distance(center) <= threshold) {
-			return;
-		}
-		if (warp(center)) {
-			warpFrom = p;
-			warpTarget = center;
-			warpStartedNanos = System.nanoTime();
-		}
-	}
+	/** The native callback never waits on Swing, cursor positioning or a game tick. */
+	static class RelativeMotion {
+		volatile boolean active;
+		private double dx, dy;
+		private int warpX, warpY;
 
-	private void warpToCenterIfLocked() {
-		synchronized (stateLock) {
-			if (owner == null || warpingDisabled) {
-				return;
-			}
-			Point before = panel.getMousePosition();
-			Point center = panelCenter();
-			if (warp(center)) {
-				if (before != null && last == null) {
-					// Events still queued from before the move are measured from where the pointer was.
-					last = before;
+		synchronized void warped(int x, int y) {
+			warpX += x;
+			warpY += y;
+		}
+
+		synchronized void add(double x, double y) {
+			if (warpX != 0 || warpY != 0) {
+				// Some systems fold the warp into the next event. Only subtract
+				// it when that leaves a smaller physical movement.
+				double correctedX = x - warpX, correctedY = y - warpY;
+				if (correctedX * correctedX + correctedY * correctedY < x * x + y * y) {
+					x = correctedX;
+					y = correctedY;
 				}
-				if (last != null && last.distance(center) > 2) {
-					warpFrom = last;
-					warpTarget = center;
-					warpStartedNanos = System.nanoTime();
+				warpX = warpY = 0;
+			}
+			dx += x;
+			dy += y;
+		}
+
+		synchronized double[] drain() {
+			double[] result = { dx, dy };
+			dx = dy = 0;
+			return result;
+		}
+
+		void close() {
+			active = false;
+		}
+	}
+
+	interface PointerDevice {
+		default RelativeMotion startRelative() { return null; }
+		Point position();
+		void move(Point target) throws AWTException;
+	}
+
+	private static final class DesktopPointer implements PointerDevice {
+		private Robot robot;
+
+		@Override
+		public RelativeMotion startRelative() {
+			if (Settings.isMac()) {
+				try {
+					return MacMouseMotion.start();
+				} catch (LinkageError | RuntimeException unavailable) {
+					System.err.println("Native mouse motion unavailable: " + unavailable);
 				}
 			}
+			return null;
 		}
-	}
 
-	private Point panelCenter() {
-		return new Point(panel.getWidth() / 2, panel.getHeight() / 2);
-	}
-
-	private boolean warp(Point panelPoint) {
-		Robot r = robot();
-		if (r == null) {
-			warpingDisabled = true;
-			return false;
+		@Override
+		public Point position() {
+			return MouseInfo.getPointerInfo().getLocation();
 		}
-		try {
-			Point screen = panel.getLocationOnScreen();
-			r.mouseMove(screen.x + panelPoint.x, screen.y + panelPoint.y);
-			return true;
-		} catch (RuntimeException e) {
-			// Not on screen (yet); try again on a later event.
-			return false;
-		}
-	}
 
-	private Robot robot() {
-		if (robot == null && !robotUnavailable) {
-			try {
+		@Override
+		public void move(Point target) throws AWTException {
+			if (Settings.isMac() && robot == null) {
+				try {
+					if (MacPointer.move(target.x, target.y)) {
+						return;
+					}
+				} catch (LinkageError | RuntimeException unavailable) {
+					// Native bindings unavailable. Fall back to AWT.
+				}
+			}
+			if (robot == null) {
 				robot = new Robot();
-				robot.setAutoDelay(0);
-			} catch (AWTException | RuntimeException e) {
-				robotUnavailable = true;
-				System.err.println("Pointer lock: cannot move the pointer (" + e.getMessage()
-						+ "); relative movement stops at the screen edge.");
 			}
+			robot.mouseMove(target.x, target.y);
 		}
-		return robot;
-	}
-
-	private boolean isWindowFocused() {
-		java.awt.Window window = SwingUtilities.getWindowAncestor(panel);
-		return window != null && window.isFocused();
 	}
 }
