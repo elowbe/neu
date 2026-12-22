@@ -129,17 +129,8 @@ public class UiImageGridNode extends BaseUINode {
 			};
 			getGraph().createdDisplays.add(imageGrid);
 			imageGrid.setOnClick((index, button) -> {
-				if (button == ButtonType.LEFT) {
-					
-					 if (index >= 0 && index < originals.size() && button == ButtonType.LEFT) {
-						 BufferedImage image = imageGrid.getImage(index);
-	                        BufferedImage originalImage = originals.get(index);
-	                        if (originalImage != null) {
-	                            new ImageDisplayFrame(originalImage);
-	                            
-	                        }
-	                    }
-				}
+				if (button == ButtonType.LEFT && index >= 0 && index < originals.size())
+					ImageDisplayFrame.showImage(originals.get(index));
 			});
 			// Set initial images
 			imageGrid.setImages(resizedImages);

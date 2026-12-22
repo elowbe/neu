@@ -22,6 +22,10 @@ public final class HostDialogs {
 
 	private static volatile Host host;
 
+	public static boolean hasHost() {
+		return host != null;
+	}
+
 	public static void install(Host dialogs) {
 		host = dialogs;
 	}

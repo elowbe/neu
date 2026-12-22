@@ -29,8 +29,11 @@ public final class ModelStorageTest {
         Files.createSymbolicLink(hub.resolve("snapshot"), Path.of("blob"));
         Path venv = Files.createDirectories(ModelStorage.defaultRoot().resolve("system-one/lfm3-venv"));
 
+        Path module = Files.writeString(ModelStorage.dir("model-modules", "fixture").resolve("data"), "weights");
         Path target = scratch.resolve("drive/Neu Models");
         ModelStorage.relocate(target, true);
+        check(!Files.exists(module) && Files.readString(target.resolve("model-modules/fixture/data")).equals("weights"),
+                "Model modules move with the rest of the weights");
         Path moved = target.resolve("system-one/huggingface/hub");
         check(Files.readString(moved.resolve("blob")).equals("weights"), "Weights moved");
         check(Files.isSymbolicLink(moved.resolve("snapshot")), "Symlinks stay links");

@@ -1,12 +1,9 @@
 package com.neoloom.gui;
 
-import java.awt.event.KeyEvent;
 import java.io.File;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 
-import com.jinteractive.gui.Display;
 import com.jinteractive.gui.neo.NeoFileDialogDisplay;
 import com.jinteractive.gui.neo.NeoFileExplorerDisplay;
 import com.jinteractive.main.GraphicsPanel;
@@ -62,12 +59,9 @@ public final class NeuFileChooser {
 		File root = initial.isDirectory() ? initial : initial.getParentFile();
 		String hint = folders ? "Click to select files or folders. Double-click a folder to open it."
 				: multiple ? "Click to select multiple files" : directory ? "Choose this folder or select a subfolder" : null;
-		Display previous = Display.getFocused();
 		NeoFileDialogDisplay dialog = new NeoFileDialogDisplay(panel, panel.getCamera(panel.cameras.size() - 1),
 				title, hint, root, action, extensions, directory);
 		NeoFileExplorerDisplay explorer = dialog.explorer();
-		dialog.elevation = Integer.MAX_VALUE - 1;
-		explorer.elevation = Integer.MAX_VALUE;
 		explorer.addPlace("Projects", NeuFiles.projects());
 		explorer.addPlace("Workflows", NeuFiles.workflows());
 		explorer.addPlace("Data", NeuFiles.data());
@@ -86,42 +80,6 @@ public final class NeuFileChooser {
 		if (!directory && !multiple && !initial.isDirectory())
 			explorer.setValue(initial);
 
-		// The underlying Settings and GIF windows listen to global keys, including Escape.
-		Predicate<KeyEvent> keys = event -> {
-			if (dialog.isDestroyed() || !dialog.isShowing())
-				return false;
-			if (Display.getFocused() instanceof NeuModal || (Display.getFocused() instanceof NeoFileExplorerDisplay other && other != explorer))
-				return false;
-			if (!explorer.isFocused())
-				explorer.takeFocus();
-			switch (event.getID()) {
-			case KeyEvent.KEY_PRESSED -> explorer.keyPressed(event);
-			case KeyEvent.KEY_TYPED -> explorer.keyTyped(event);
-			case KeyEvent.KEY_RELEASED -> explorer.keyReleased(event);
-			}
-			return true;
-		};
-		Runnable finish = () -> {
-			panel.removeKeyInterceptor(keys);
-			dialog.destroy();
-			if (previous != null && !previous.isDestroyed() && previous.isEnabled())
-				previous.takeFocus();
-		};
-		dialog.onDismiss = () -> {
-			finish.run();
-			if (cancel != null)
-				cancel.run();
-		};
-		explorer.callback = option -> {
-			if (!explorer.selectionConfirmed) {
-				dialog.dismiss();
-				return;
-			}
-			List<File> files = multiple ? explorer.getSelectedFiles() : List.of(explorer.getSelectedFile());
-			finish.run();
-			result.accept(files);
-		};
-		panel.addKeyInterceptor(keys);
-		dialog.show();
+		dialog.showOnce(multiple, result, cancel);
 	}
 }

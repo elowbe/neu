@@ -316,6 +316,7 @@ final class SubmoduleMcpTools {
 		}
 
 		long start = System.currentTimeMillis();
+		graph.modelScope().bind(loom);
 		Thread runner = new Thread(loom::execute, "RunSubmodule-" + name);
 		runner.setDaemon(true);
 		runner.start();

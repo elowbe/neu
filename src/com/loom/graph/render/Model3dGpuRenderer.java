@@ -15,7 +15,7 @@ import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.IdentityHashMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,11 +32,19 @@ import com.loom.gpu.Shader;
  */
 public final class Model3dGpuRenderer implements AutoCloseable {
     private static final int SHADOW_SIZE = 1024;
-    private static final Vec VIEW = new Vec(0, .3420201, .9396926);
+    private static final int[] ATTRIBUTES = {3, 3, 2, 4, 2, 2, 2, 2};
     private static final String VERTEX_SHADER = """
         layout(location = 0) in vec3 position;
         layout(location = 1) in vec3 normal;
         layout(location = 2) in vec2 texCoord;
+        layout(location = 3) in vec4 color;
+        layout(location = 4) in vec2 surfaceUV;
+        layout(location = 5) in vec2 normalUV;
+        layout(location = 6) in vec2 emissionUV;
+        layout(location = 7) in vec2 occlusionUV;
+        out vec4 tint;
+        out vec4 surfaceNormalUV;
+        out vec4 emissionOcclusionUV;
         uniform mat4 modelMatrix;
         uniform mat4 projection;
         uniform mat4 lightProjection;
@@ -49,6 +57,9 @@ public final class Model3dGpuRenderer implements AutoCloseable {
             worldPosition = world.xyz;
             worldNormal = mat3(modelMatrix) * normal;
             uv = texCoord;
+            tint = color;
+            surfaceNormalUV = vec4(surfaceUV, normalUV);
+            emissionOcclusionUV = vec4(emissionUV, occlusionUV);
             shadowPosition = lightProjection * world;
             gl_Position = projection * world;
         }
@@ -58,10 +69,23 @@ public final class Model3dGpuRenderer implements AutoCloseable {
         in vec3 worldNormal;
         in vec2 uv;
         in vec4 shadowPosition;
+        in vec4 tint;
+        in vec4 surfaceNormalUV;
+        in vec4 emissionOcclusionUV;
+        uniform vec3 eye;
+        uniform sampler2D surfaceTexture;
+        uniform sampler2D normalTexture;
+        uniform sampler2D emissionTexture;
+        uniform sampler2D occlusionTexture;
+        uniform float normalScale;
+        uniform float occlusionStrength;
+        uniform bool hasNormal;
         uniform sampler2D colorTexture;
         uniform sampler2D shadowTexture;
         uniform bool hasTexture;
         uniform bool flipV;
+        uniform bool groundPass;
+        uniform vec3 background;
         uniform bool lighting;
         uniform bool shadows;
         uniform bool shadowPass;
@@ -88,9 +112,25 @@ public final class Model3dGpuRenderer implements AutoCloseable {
                     sum += q.z - bias <= texture(shadowTexture, q.xy + vec2(x,y) * texel).r ? 1.0 : 0.0;
             return sum / 9.0;
         }
+        vec3 mappedNormal(vec3 n) {
+            // Derive a tangent frame even for meshes exported without tangents.
+            vec3 dx = dFdx(worldPosition), dy = dFdy(worldPosition);
+            vec2 a = dFdx(surfaceNormalUV.zw), b = dFdy(surfaceNormalUV.zw);
+            vec3 tx = cross(dy, n), ty = cross(n, dx);
+            vec3 t = tx * a.x + ty * b.x, v = tx * a.y + ty * b.y;
+            float size = max(dot(t,t), dot(v,v));
+            vec3 m = texture(normalTexture, surfaceNormalUV.zw).xyz * 2.0 - 1.0;
+            if (size < 1e-24) return n;
+            return normalize((t*m.x + v*m.y) * (normalScale * inversesqrt(size)) + n*m.z);
+        }
+        vec3 displayColor(vec3 linear) {
+            linear = max(linear, vec3(0.0));
+            return mix(1.055 * pow(linear, vec3(1.0/2.4)) - 0.055, 12.92 * linear,
+                       lessThanEqual(linear, vec3(0.0031308)));
+        }
         void main() {
             vec2 coordinate = vec2(uv.x, flipV ? 1.0 - uv.y : uv.y);
-            vec4 color = baseColor * (hasTexture ? texture(colorTexture, coordinate) : vec4(1.0));
+            vec4 color = baseColor * tint * (hasTexture ? texture(colorTexture, coordinate) : vec4(1.0));
             if (alphaMode == 1 && color.a < alphaCutoff) discard;
             if (alphaMode != 2) color.a = 1.0;
             if (color.a <= 0.001) discard;
@@ -101,17 +141,33 @@ public final class Model3dGpuRenderer implements AutoCloseable {
             }
             if (lighting && !unlit) {
                 vec3 n = normalize(worldNormal);
+                if (hasNormal) n = mappedNormal(n);
                 if (doubleSided && !gl_FrontFacing) n = -n;
+                vec3 view = normalize(eye - worldPosition);
                 float diffuse = max(dot(n, lightDirection), 0.0);
                 float visible = shadows ? visibility(n) : 1.0;
-                float rough = clamp(roughness, 0.04, 1.0);
-                float metal = clamp(metallic, 0.0, 1.0);
-                vec3 halfVector = lightDirection + vec3(0.0, 0.3420201, 0.9396926);
+                vec2 surface = texture(surfaceTexture, surfaceNormalUV.xy).gb;
+                float rough = clamp(roughness * surface.x, 0.06, 1.0);
+                float metal = clamp(metallic * surface.y, 0.0, 1.0);
+                float ao = mix(1.0, texture(occlusionTexture, emissionOcclusionUV.zw).r, occlusionStrength);
+                vec3 halfVector = lightDirection + view;
                 float specular = length(halfVector) < 0.0001 ? 0.0 :
                     pow(max(dot(n, normalize(halfVector)), 0.0), max(2.0, 2.0 / (rough * rough) - 2.0));
                 vec3 reflectance = mix(vec3(0.04), color.rgb, metal);
-                color.rgb = color.rgb * (ambient + intensity * diffuse * visible * (1.0 - metal))
-                          + reflectance * specular * intensity * visible + emissive;
+                // Broad sky/ground fill keeps metals legible outside the key light.
+                vec3 reflection = reflect(-view, n);
+                float sky = smoothstep(-0.35, 0.55, reflection.y);
+                float fresnel = pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 5.0);
+                vec3 indirect = color.rgb * (0.85 + 0.35*n.y) * (1.0-metal)
+                              + mix(reflectance, vec3(1.0), fresnel) * mix(0.6, 2.8, sky);
+                vec3 direct = color.rgb * (1.0 - metal) + reflectance * specular * (3.0 - 2.0*rough);
+                color.rgb = indirect * ambient * ao + direct * intensity * diffuse * visible
+                          + emissive * texture(emissionTexture, emissionOcclusionUV.xy).rgb;
+            }
+            color.rgb = displayColor(color.rgb);
+            if (groundPass) {
+                float fade = smoothstep(1.0, 2.5, length(worldPosition.xz));
+                color.rgb = mix(color.rgb, background, fade);
             }
             fragment = color;
         }
@@ -120,23 +176,31 @@ public final class Model3dGpuRenderer implements AutoCloseable {
     private record Batch(int first, int count, Material material, Vec center) {}
     private final Thread owner = Thread.currentThread();
     private final List<Batch> batches = new ArrayList<>();
-    private final Map<Material, Integer> textures = new IdentityHashMap<>();
+    private record TextureKey(BufferedImage image, int wrapS, int wrapT, boolean srgb) {}
+    private final Map<TextureKey, Integer> textures = new HashMap<>();
     private final Map<String, Integer> uniforms = new java.util.HashMap<>();
-    private final float[] positions;
+    private final int stride;
+    private double radius, bottom = Double.POSITIVE_INFINITY;
+    private final Model3d model;
+    private double roll = Double.NaN;
+    private Vec shadowLight;
+    private boolean shadowTextures;
     private final Material ground = new Material();
     private final String backend;
     private int vao, vbo, program, framebuffer, colorTexture, depthBuffer;
+    private int multisampleFramebuffer, multisampleColor;
     private int shadowFramebuffer, shadowTexture, whiteTexture;
     private int width, height, groundFirst;
     private ByteBuffer readback;
     private IntBuffer readbackInts;
     private boolean closed;
-    private double lastX = Double.NaN, lastY, lastZ, bottom;
 
     public Model3dGpuRenderer(Model3d model) {
+        this.model = model;
         GLContextManager.ensureContext();
         backend = "OpenGL " + glGetString(GL_VERSION) + " / " + glGetString(GL_RENDERER);
-        positions = new float[Math.multiplyExact(model.triangles.size(), 9)];
+        stride = model.materials.stream().anyMatch(m -> m.normalMap != null || m.metallicRoughnessMap != null
+                || m.emissiveMap != null || m.occlusionMap != null) ? 20 : 12;
         ground.r = .35; ground.g = .37; ground.b = .4;
         ground.roughness = 1; ground.doubleSided = true;
         try {
@@ -164,58 +228,72 @@ public final class Model3dGpuRenderer implements AutoCloseable {
 
     private void uploadModel(Model3d model) {
         Map<Material, List<Triangle>> groups = new LinkedHashMap<>();
-        int positionIndex = 0;
         for (Triangle triangle : model.triangles) {
             groups.computeIfAbsent(triangle.material(), key -> new ArrayList<>()).add(triangle);
             for (Vertex vertex : List.of(triangle.a(), triangle.b(), triangle.c())) {
-                positions[positionIndex++] = (float) vertex.position().x();
-                positions[positionIndex++] = (float) vertex.position().y();
-                positions[positionIndex++] = (float) vertex.position().z();
+                Vec p = vertex.position();
+                radius = Math.max(radius, p.dot(p));
             }
         }
+        if (!(radius > 0)) throw new IllegalArgumentException("Empty or degenerate mesh");
+        radius = Math.sqrt(radius);
         int count = Math.addExact(Math.multiplyExact(model.triangles.size(), 3), 6);
-        FloatBuffer data = MemoryUtil.memAllocFloat(Math.multiplyExact(count, 8));
+        FloatBuffer data = MemoryUtil.memAllocFloat(Math.multiplyExact(count, stride));
         try {
             for (var group : groups.entrySet()) {
-                int first = data.position() / 8;
+                int first = data.position() / stride;
                 Vec center = new Vec(0, 0, 0);
                 for (Triangle triangle : group.getValue()) {
                     for (Vertex vertex : List.of(triangle.a(), triangle.b(), triangle.c())) {
-                        putVertex(data, vertex);
+                        putVertex(data, vertex, group.getKey());
                         center = center.add(vertex.position());
                     }
                 }
-                int vertices = data.position() / 8 - first;
+                int vertices = data.position() / stride - first;
                 batches.add(new Batch(first, vertices, group.getKey(), center.mul(1.0 / vertices)));
-                if (group.getKey().texture != null) textures.put(group.getKey(), uploadTexture(group.getKey()));
+
             }
-            groundFirst = data.position() / 8;
-            for (float[] point : new float[][]{{-2,-2},{-2,2},{2,2},{-2,-2},{2,2},{2,-2}})
-                putVertex(data, new Vertex(new Vec(point[0], 0, point[1]), new Vec(0,1,0), 0, 0));
+            groundFirst = data.position() / stride;
+            for (float[] point : new float[][]{{-3,-3},{-3,3},{3,3},{-3,-3},{3,3},{3,-3}})
+                putVertex(data, new Vertex(new Vec(point[0], 0, point[1]), new Vec(0,1,0), 0, 0), ground);
             data.flip();
             vao = glGenVertexArrays();
             vbo = glGenBuffers();
             glBindVertexArray(vao);
             glBindBuffer(GL_ARRAY_BUFFER, vbo);
             glBufferData(GL_ARRAY_BUFFER, data, GL_STATIC_DRAW);
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0, offset = 0; offset < stride; i++) {
                 glEnableVertexAttribArray(i);
-                glVertexAttribPointer(i, i == 2 ? 2 : 3, GL_FLOAT, false, 8 * Float.BYTES, (long)(i * 3) * Float.BYTES);
+                glVertexAttribPointer(i, ATTRIBUTES[i], GL_FLOAT, false, stride * Float.BYTES, (long)offset * Float.BYTES);
+                offset += ATTRIBUTES[i];
             }
         } finally {
             MemoryUtil.memFree(data);
         }
     }
 
-    private static void putVertex(FloatBuffer buffer, Vertex vertex) {
+    private void putVertex(FloatBuffer buffer, Vertex vertex, Material material) {
         Vec p = vertex.position(), n = vertex.normal();
         buffer.put((float)p.x()).put((float)p.y()).put((float)p.z());
         buffer.put((float)n.x()).put((float)n.y()).put((float)n.z());
-        buffer.put((float)vertex.u()).put((float)vertex.v());
+        buffer.put((float)material.uv.u(vertex)).put((float)material.uv.v(vertex));
+        Vec color = vertex.color();
+        buffer.put((float)color.x()).put((float)color.y()).put((float)color.z()).put((float)vertex.alpha());
+        if (stride == 20) {
+            putUv(buffer, vertex, material.metallicRoughnessMap);
+            putUv(buffer, vertex, material.normalMap);
+            putUv(buffer, vertex, material.emissiveMap);
+            putUv(buffer, vertex, material.occlusionMap);
+        }
     }
 
-    private static int uploadTexture(Material material) {
-        BufferedImage image = material.texture;
+    private static void putUv(FloatBuffer buffer, Vertex vertex, TextureMap map) {
+        if (map == null) buffer.put(0).put(0);
+        else buffer.put((float)map.uv().u(vertex)).put((float)map.uv().v(vertex));
+    }
+
+    private static int uploadTexture(TextureKey material) {
+        BufferedImage image = material.image;
         ByteBuffer pixels = MemoryUtil.memAlloc(Math.multiplyExact(Math.multiplyExact(image.getWidth(), image.getHeight()), 4));
         int texture = 0;
         try {
@@ -227,7 +305,7 @@ public final class Model3dGpuRenderer implements AutoCloseable {
             pixels.flip();
             texture = glGenTextures();
             glBindTexture(GL_TEXTURE_2D, texture);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.getWidth(), image.getHeight(), 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            glTexImage2D(GL_TEXTURE_2D, 0, material.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, image.getWidth(), image.getHeight(), 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, material.wrapS);
@@ -243,17 +321,35 @@ public final class Model3dGpuRenderer implements AutoCloseable {
     }
 
     public BufferedImage render(Model3dRenderer.Settings settings) {
+        return render(settings, 0, 0);
+    }
+
+    BufferedImage render(Model3dRenderer.Settings settings, double panX, double panY) {
         checkOwner();
         if (closed) throw new IllegalStateException("Renderer is closed");
         resize(settings.width(), settings.height());
-        float[] rotation = rotation(settings.rotationX(), settings.rotationY(), settings.rotationZ());
+        if (roll != settings.rotationZ()) {
+            roll = settings.rotationZ();
+            shadowLight = null;
+            bottom = Double.POSITIVE_INFINITY;
+            double c = Math.cos(roll), s = Math.sin(roll);
+            for (Triangle t : model.triangles) {
+                for (Vertex v : List.of(t.a(), t.b(), t.c()))
+                    bottom = Math.min(bottom, s*v.position().x() + c*v.position().y());
+            }
+        }
+        float[] rotation = rotation(roll);
+        Model3dCamera camera = Model3dCamera.from(settings);
         Vec light = settings.light().unit();
         Vec right = (Math.abs(light.y()) > .95 ? new Vec(1,0,0) : new Vec(0,1,0)).cross(light).unit();
         Vec up = light.cross(right);
         float[] lightProjection = projection(right, up, light, 1.0/3, 1.0/3, 1.0/6);
-        double scale = Math.min(width, height) * .34 * settings.zoom();
-        float[] cameraProjection = projection(new Vec(1,0,0), new Vec(0,VIEW.z(),-VIEW.y()), VIEW,
-                scale * 2 / width, scale * 2 / height, 1.0/6);
+        float[] cameraProjection = camera.perspective(settings, radius);
+        // Translate after perspective division by adding the offset times clip W.
+        for (int col = 0; col < 16; col += 4) {
+            cameraProjection[col] += panX * cameraProjection[col + 3];
+            cameraProjection[col + 1] += panY * cameraProjection[col + 3];
+        }
         glBindVertexArray(vao);
         glUseProgram(program);
         glEnable(GL_DEPTH_TEST);
@@ -267,13 +363,20 @@ public final class Model3dGpuRenderer implements AutoCloseable {
         matrix("lightProjection", lightProjection);
         integer("colorTexture", 0);
         integer("shadowTexture", 1);
+        integer("surfaceTexture", 2);
+        integer("normalTexture", 3);
+        integer("emissionTexture", 4);
+        integer("occlusionTexture", 5);
+        vector("eye", camera.view().mul(Model3dCamera.distance(radius)));
         integer("lighting", settings.lighting() ? 1 : 0);
         integer("shadows", settings.shadows() ? 1 : 0);
         scalar("ambient", settings.ambient());
         scalar("intensity", settings.intensity());
         vector("lightDirection", light);
 
-        if (settings.shadows()) {
+        // Orbit and zoom never move the mesh relative to the light.
+        if (settings.shadows() && settings.lighting() && (!light.equals(shadowLight)
+                || shadowTextures != settings.textures())) {
             glBindFramebuffer(GL_FRAMEBUFFER, shadowFramebuffer);
             glViewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
             glClearDepth(1);
@@ -281,37 +384,42 @@ public final class Model3dGpuRenderer implements AutoCloseable {
             integer("shadowPass", 1);
             matrix("projection", lightProjection);
             // Never sample the texture currently attached to the shadow FBO.
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, whiteTexture);
+            for (int unit = 1; unit <= 5; unit++) bind(unit, null, false);
             glEnable(GL_POLYGON_OFFSET_FILL);
             glPolygonOffset(1.5f, 2.0f);
             for (Batch batch : batches) draw(batch, settings, true);
             glDisable(GL_POLYGON_OFFSET_FILL);
+            shadowLight = light;
+            shadowTextures = settings.textures();
         }
 
-        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, multisampleFramebuffer != 0 ? multisampleFramebuffer : framebuffer);
         glViewport(0, 0, width, height);
         int background = settings.background();
-        glClearColor(((background >> 16) & 255)/255f, ((background >> 8) & 255)/255f, (background & 255)/255f, 1);
+        float r = ((background >> 16) & 255)/255f, g = ((background >> 8) & 255)/255f, bkg = (background & 255)/255f;
+        glClearColor(r, g, bkg, 1);
+        glUniform3f(uniform("background"), r, g, bkg);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         integer("shadowPass", 0);
         matrix("projection", cameraProjection);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, shadowTexture);
         for (Batch batch : batches) if (!batch.material.alphaMode.equals("BLEND")) draw(batch, settings, false);
-        if (settings.ground()) {
+        if (settings.ground() && camera.view().y() >= 0) {
             float[] groundMatrix = identity();
-            groundMatrix[13] = (float)groundHeight(settings, rotation);
+            groundMatrix[13] = (float)(bottom - .005);
             matrix("modelMatrix", groundMatrix);
+            integer("groundPass", 1);
             draw(new Batch(groundFirst, 6, ground, new Vec(0,0,0)), settings, false);
+            integer("groundPass", 0);
             matrix("modelMatrix", rotation);
         }
         // Material batches keep draw-call count small; intersecting transparent
         // surfaces have the usual approximate back-to-front blending limitation.
         List<Batch> transparent = batches.stream().filter(b -> b.material.alphaMode.equals("BLEND"))
-                .sorted(Comparator.comparingDouble(b -> transform(rotation, b.center).dot(VIEW))).toList();
+                .sorted(Comparator.comparingDouble(b -> transform(rotation, b.center).dot(camera.view()))).toList();
         glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(false);
         for (Batch batch : transparent) draw(batch, settings, false);
         glDepthMask(true);
@@ -319,6 +427,11 @@ public final class Model3dGpuRenderer implements AutoCloseable {
         glDisable(GL_CULL_FACE);
         glDisable(GL_DEPTH_TEST);
 
+        if (multisampleFramebuffer != 0) {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+            glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        }
         // BGRA packed ints plus row copies avoid BufferedImage.setRGB per pixel.
         // Publish a fresh image so Swing never reads a frame being overwritten.
         readback.clear();
@@ -337,32 +450,40 @@ public final class Model3dGpuRenderer implements AutoCloseable {
         Material m = batch.material;
         if (!shadowPass && settings.culling() && !m.doubleSided) glEnable(GL_CULL_FACE);
         else glDisable(GL_CULL_FACE);
-        glUniform4f(uniform("baseColor"), (float)m.r, (float)m.g, (float)m.b, (float)m.alpha);
+        glUniform4f(uniform("baseColor"), linear(m.r,m), linear(m.g,m), linear(m.b,m), (float)m.alpha);
         scalar("metallic", m.metallic);
         scalar("roughness", m.roughness);
         vector("emissive", m.emissive);
-        integer("doubleSided", m.doubleSided ? 1 : 0);
+        integer("doubleSided", m.doubleSided || !settings.culling() ? 1 : 0);
         integer("unlit", m.unlit ? 1 : 0);
         integer("alphaMode", m.alphaMode.equals("MASK") ? 1 : m.alphaMode.equals("BLEND") ? 2 : 0);
         scalar("alphaCutoff", m.alphaCutoff);
         integer("flipV", m.flipV ? 1 : 0);
-        int texture = settings.textures() ? textures.getOrDefault(m, 0) : 0;
-        integer("hasTexture", texture != 0 ? 1 : 0);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, texture != 0 ? texture : whiteTexture);
+        boolean textured = settings.textures();
+        integer("hasTexture", textured && m.texture != null ? 1 : 0);
+        bind(0, textured ? m.baseMap() : null, true);
+        if (!shadowPass) {
+            bind(2, textured ? m.metallicRoughnessMap : null, false);
+            bind(3, textured ? m.normalMap : null, false);
+            bind(4, textured ? m.emissiveMap : null, true);
+            bind(5, textured ? m.occlusionMap : null, false);
+            integer("hasNormal", textured && m.normalMap != null ? 1 : 0);
+            scalar("normalScale", m.normalScale);
+            scalar("occlusionStrength", m.occlusionStrength);
+        }
         glDrawArrays(GL_TRIANGLES, batch.first, batch.count);
     }
 
-    private double groundHeight(Model3dRenderer.Settings s, float[] rotation) {
-        if (lastX != s.rotationX() || lastY != s.rotationY() || lastZ != s.rotationZ()) {
-            bottom = Double.POSITIVE_INFINITY;
-            // Only the ground contact height needs a CPU reduction, no per-frame
-            // vertex objects, transformed meshes, triangle sorting or rasterization.
-            for (int i = 0; i < positions.length; i += 3)
-                bottom = Math.min(bottom, rotation[1]*positions[i] + rotation[5]*positions[i+1] + rotation[9]*positions[i+2]);
-            lastX = s.rotationX(); lastY = s.rotationY(); lastZ = s.rotationZ();
-        }
-        return bottom - .035;
+    private static float linear(double c, Material material) {
+        if (material.linearColor) return (float)c;
+        return (float)(c <= .04045 ? c / 12.92 : Math.pow((c + .055) / 1.055, 2.4));
+    }
+
+    private void bind(int unit, TextureMap map, boolean srgb) {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        int texture = map == null ? whiteTexture : textures.computeIfAbsent(
+                new TextureKey(map.image(), map.wrapS(), map.wrapT(), srgb), Model3dGpuRenderer::uploadTexture);
+        glBindTexture(GL_TEXTURE_2D, texture);
     }
 
     private void resize(int newWidth, int newHeight) {
@@ -371,15 +492,24 @@ public final class Model3dGpuRenderer implements AutoCloseable {
         deleteTarget();
         width = newWidth; height = newHeight;
         colorTexture = createTexture(width, height, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
-        depthBuffer = glGenRenderbuffers();
-        glBindRenderbuffer(GL_RENDERBUFFER, depthBuffer);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
         framebuffer = glGenFramebuffers();
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTexture, 0);
+        // Cap multisample storage for large graph-configured viewports.
+        int samples = (long)width * height <= 4_194_304 ? Math.min(4, glGetInteger(GL_MAX_SAMPLES)) : 0;
+        if (samples > 1) {
+            checkFramebuffer();
+            multisampleFramebuffer = glGenFramebuffers();
+            glBindFramebuffer(GL_FRAMEBUFFER, multisampleFramebuffer);
+            multisampleColor = glGenRenderbuffers();
+            glBindRenderbuffer(GL_RENDERBUFFER, multisampleColor);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, width, height);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, multisampleColor);
+        }
+        depthBuffer = glGenRenderbuffers();
+        glBindRenderbuffer(GL_RENDERBUFFER, depthBuffer);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, width, height);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthBuffer);
-        glDrawBuffer(GL_COLOR_ATTACHMENT0);
-        glReadBuffer(GL_COLOR_ATTACHMENT0);
         checkFramebuffer();
         readback = MemoryUtil.memAlloc(Math.multiplyExact(Math.multiplyExact(width, height), 4));
         readbackInts = readback.asIntBuffer();
@@ -408,11 +538,9 @@ public final class Model3dGpuRenderer implements AutoCloseable {
     private void matrix(String name, float[] value) { glUniformMatrix4fv(uniform(name), false, value); }
 
     private static float[] identity() { return new float[]{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1}; }
-    private static float[] rotation(double x, double y, double z) {
-        double cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
-        return new float[]{(float)(cz*cy),(float)(sz*cy),(float)-sy,0,
-                (float)(cz*sy*sx-sz*cx),(float)(sz*sy*sx+cz*cx),(float)(cy*sx),0,
-                (float)(cz*sy*cx+sz*sx),(float)(sz*sy*cx-cz*sx),(float)(cy*cx),0,0,0,0,1};
+    private static float[] rotation(double z) {
+        float c = (float)Math.cos(z), s = (float)Math.sin(z);
+        return new float[]{c,s,0,0,-s,c,0,0,0,0,1,0,0,0,0,1};
     }
     private static Vec transform(float[] m, Vec p) {
         return new Vec(m[0]*p.x()+m[4]*p.y()+m[8]*p.z(),m[1]*p.x()+m[5]*p.y()+m[9]*p.z(),m[2]*p.x()+m[6]*p.y()+m[10]*p.z());
@@ -426,6 +554,9 @@ public final class Model3dGpuRenderer implements AutoCloseable {
         if (Thread.currentThread() != owner) throw new IllegalStateException("OpenGL renderer must stay on its owning thread");
     }
     private void deleteTarget() {
+        if (multisampleFramebuffer != 0) glDeleteFramebuffers(multisampleFramebuffer);
+        if (multisampleColor != 0) glDeleteRenderbuffers(multisampleColor);
+        multisampleFramebuffer = multisampleColor = 0;
         if (framebuffer != 0) glDeleteFramebuffers(framebuffer);
         if (colorTexture != 0) glDeleteTextures(colorTexture);
         if (depthBuffer != 0) glDeleteRenderbuffers(depthBuffer);

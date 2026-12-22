@@ -62,6 +62,23 @@ public class ImageComparison extends JFrame {
 	private boolean clickToToggle;
 	private boolean showingRight;
 
+	/** Use the host viewer directly so hosted graphs never construct the standalone window. */
+	public static void showComparison(BufferedImage left, Video leftClip, BufferedImage right, Video rightClip) {
+		ImageComparisonCapture host = callback;
+		if (host != null) {
+			lastLeftImage = left;
+			lastRightImage = right;
+			lastLeftVideo = leftClip;
+			lastRightVideo = rightClip;
+			BufferedImage a = leftClip == null ? left : firstFrame(leftClip);
+			BufferedImage b = rightClip == null ? right : firstFrame(rightClip);
+			if (a != null && b != null) host.capture(a, b);
+		} else if (leftClip != null && rightClip != null) new ImageComparison(leftClip, rightClip);
+		else if (leftClip != null) new ImageComparison(leftClip, right);
+		else if (rightClip != null) new ImageComparison(left, rightClip);
+		else new ImageComparison(left, right);
+	}
+
 	public ImageComparison(BufferedImage left, BufferedImage right) throws IllegalArgumentException {
 		if (left == null || right == null) {
 			throw new IllegalArgumentException("Both images must be non-null");

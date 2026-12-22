@@ -37,6 +37,7 @@ final class NeuModelsBackend implements LocalModelBackend {
 	private final AtomicBoolean scanning = new AtomicBoolean();
 	private volatile Map<String, Long> downloaded;
 	private volatile Map<String, String> folderNames = Map.of();
+	private volatile Map<String, String> folderDetails = Map.of();
 	private volatile long scannedMillis;
 
 	NeuModelsBackend(Supplier<List<Path>> roots, Supplier<List<ModelFolders.Folder>> folders) {
@@ -102,7 +103,7 @@ final class NeuModelsBackend implements LocalModelBackend {
 			boolean loaded = workers != null;
 			long memory = loaded && !workers.isEmpty() ? residentBytes(workers) : -1;
 			String name = names.getOrDefault(repo, repo.substring(repo.indexOf('/') + 1));
-			String owner = names.containsKey(repo) ? "" : repo.substring(0, Math.max(0, repo.indexOf('/')));
+			String owner = names.containsKey(repo) ? folderDetails.getOrDefault(repo, "") : repo.substring(0, Math.max(0, repo.indexOf('/')));
 			models.add(new LocalModel(ID, repo, name, owner, sizes.getOrDefault(repo, -1L), memory,
 					loaded ? State.LOADED : State.NOT_LOADED, -1, null, false, loaded));
 		}
@@ -139,14 +140,19 @@ final class NeuModelsBackend implements LocalModelBackend {
 	private Map<String, Long> scan() {
 		Map<String, Long> sizes = new HashMap<>(HuggingFaceCache.scan(roots.get()));
 		Map<String, String> names = new HashMap<>();
+		Map<String, String> details = new HashMap<>();
+		Set<Path> counted = new HashSet<>();
 		for (ModelFolders.Folder folder : folders.get()) {
-			long bytes = ModelFolders.size(folder.path());
-			if (bytes > 0) {
+			boolean shared = !counted.add(folder.path());
+			long bytes = shared ? 0 : ModelFolders.size(folder.path());
+			if (bytes > 0 || shared) {
+				details.put(folder.id(), folder.details());
 				sizes.put(folder.id(), bytes);
 				names.put(folder.id(), folder.name());
 			}
 		}
 		folderNames = names;
+		folderDetails = details;
 		return sizes;
 	}
 

@@ -4,12 +4,9 @@ import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Cursor;
-import java.awt.Dialog;
 import java.awt.Dimension;
-import java.awt.FileDialog;
 import java.awt.Font;
 import java.awt.FontMetrics;
-import java.awt.Frame;
 import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.Point;
@@ -17,7 +14,6 @@ import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.Stroke;
 import java.awt.Toolkit;
-import java.awt.Window;
 import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
@@ -33,9 +29,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
@@ -4894,50 +4890,53 @@ public class ChatlogDisplay extends Display implements KeyListener, MouseListene
 	}
 
 	private void openFileChooser() {
-		SwingUtilities.invokeLater(() -> {
-			try {
-				Window window = SwingUtilities.getWindowAncestor(graphicsPanel);
-				FileDialog dialog = window instanceof Frame ? new FileDialog((Frame) window, "Attach files", FileDialog.LOAD)
-						: window instanceof Dialog ? new FileDialog((Dialog) window, "Attach files", FileDialog.LOAD)
-								: new FileDialog((Frame) null, "Attach files", FileDialog.LOAD);
-				dialog.setMultipleMode(true);
-				dialog.setVisible(true);
-				File[] files = dialog.getFiles();
-				if (files != null && files.length > 0) {
-					addAttachments(Arrays.asList(files));
-				}
-			} catch (Exception e) {
-				System.err.println("ChatlogDisplay: file chooser failed: " + e.getMessage());
-			}
+		java.awt.EventQueue.invokeLater(() -> {
+			if (isDestroyed()) return;
+			var dialog = new NeoFileDialogDisplay(graphicsPanel, getCamera(), "Attach files",
+					"Select one or more files", new File(System.getProperty("user.home")), "Attach");
+			dialog.explorer().setExistingOnly(true);
+			dialog.explorer().setMultipleSelection(false);
+			dialog.showOnce(true, this::addAttachments, null);
 		});
 	}
 
 	private void exportSession(SessionState state) {
-		final String markdown;
+		final String markdown, name;
 		synchronized (lock) {
 			markdown = exportMarkdown(state);
+			name = state.session.getTitle().replaceAll("[^A-Za-z0-9 _-]", "").trim();
 		}
-		SwingUtilities.invokeLater(() -> {
-			try {
-				Window window = SwingUtilities.getWindowAncestor(graphicsPanel);
-				FileDialog dialog = window instanceof Frame ? new FileDialog((Frame) window, "Export chat", FileDialog.SAVE)
-						: new FileDialog((Frame) null, "Export chat", FileDialog.SAVE);
-				String name = state.session.getTitle().replaceAll("[^A-Za-z0-9 _-]", "").trim();
-				dialog.setFile((name.isEmpty() ? "chat" : name) + ".md");
-				dialog.setVisible(true);
-				if (dialog.getFile() != null) {
-					File file = new File(dialog.getDirectory(), dialog.getFile());
-					Files.write(file.toPath(), markdown.getBytes(StandardCharsets.UTF_8));
-					synchronized (lock) {
-						showToast("Exported to " + file.getName());
-					}
+		java.awt.EventQueue.invokeLater(() -> {
+			if (isDestroyed()) return;
+			File home = new File(System.getProperty("user.home"));
+			var dialog = new NeoFileDialogDisplay(graphicsPanel, getCamera(), "Export chat", "Markdown",
+					home, "Save", List.of("md"), false);
+			dialog.explorer().setValue(new File(home, (name.isEmpty() ? "chat" : name) + ".md"));
+			dialog.showOnce(false, files -> {
+				File file = files.getFirst();
+				if (file.exists() && HostDialogs.hasHost()) {
+					HostDialogs.confirm("Replace file?", "Replace " + file.getName() + "?", replace -> {
+						if (replace) writeExport(file, markdown, true);
+					});
+				} else {
+					writeExport(file, markdown, false);
 				}
-			} catch (Exception e) {
-				synchronized (lock) {
-					showToast("Export failed: " + e.getMessage());
-				}
-			}
+			}, null);
 		});
+	}
+
+	private void writeExport(File file, String markdown, boolean replace) {
+		try {
+			Files.writeString(file.toPath(), markdown,
+					replace ? StandardOpenOption.TRUNCATE_EXISTING : StandardOpenOption.CREATE_NEW);
+			synchronized (lock) {
+				showToast("Exported to " + file.getName());
+			}
+		} catch (Exception e) {
+			synchronized (lock) {
+				showToast("Export failed: " + e.getMessage());
+			}
+		}
 	}
 
 	@SuppressWarnings("unchecked")

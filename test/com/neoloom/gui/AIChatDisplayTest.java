@@ -254,6 +254,10 @@ public final class AIChatDisplayTest {
 	private static void checkModelLabels(AIChatDisplay chat) {
 		check(AIChatDisplay.modelDisplayName("openai:gpt-6.3-astra").equals("Astra 6.3"), "OpenAI decimal version");
 		check(AIChatDisplay.modelDisplayName("openai:gpt-6-sol").equals("Sol 6"), "OpenAI major version");
+		check(chat.getAvailableModels().contains("anthropic:claude-opus-5-6"), "Opus 5.6 is selectable");
+		check(chat.getAvailableModels().contains("anthropic:claude-sonnet-5-6"), "Sonnet 5.6 is selectable");
+		check(AIChatDisplay.modelDisplayName("anthropic:claude-opus-5-6").equals("Opus 5.6"), "Opus 5.6 label");
+		check(AIChatDisplay.modelDisplayName("anthropic:claude-sonnet-5-6").equals("Sonnet 5.6"), "Sonnet 5.6 label");
 		check(AIChatDisplay.modelDisplayName("anthropic:claude-opus-5-5").equals("Opus 5.5"), "Claude decimal version");
 		check(AIChatDisplay.modelDisplayName("anthropic:claude-sonnet-5").equals("Sonnet 5"), "Claude major version");
 		String local = "ollama:gpt-6.3-astra:latest";

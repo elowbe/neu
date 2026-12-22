@@ -17,7 +17,7 @@ import com.loom.graph.render.*;
  */
 public class Ui3dModelNode extends BaseUINode {
     {
-        nodeDescription = "Creates an interactive 3D model viewer with configurable rotation, zoom, lighting, textures, shadows, ground, and culling. Loads supported model data/files and reports rendered view state, format, geometry counts, loading status, and backend.";
+        nodeDescription = "Displays OBJ/MTL, GLB, or STL models. Drag to orbit, Shift-drag to pan, scroll or pinch to zoom, and double-click to reset. X and Y set elevation and azimuth in radians relative to the default 20° view. Z rotates the model. Supports lighting, textures, shadows, ground, and culling.";
     }
 
 	public Ui3dModelNode(Graph graph) {
@@ -36,6 +36,7 @@ public class Ui3dModelNode extends BaseUINode {
 			output("current-rotation-" + axis, Number.class);
 		}
 		input("zoom", Number.class, 1.0);
+		output("current-zoom", Number.class);
 		for (String name : new String[] { "enable-lighting", "enable-textures", "enable-shadows", "show-ground",
 				"enable-backface-culling" })
 			input(name, Boolean.class, true);
@@ -114,6 +115,7 @@ public class Ui3dModelNode extends BaseUINode {
 			// Attach the display before loading. Its placeholder immediately reserves
 			// the requested width and height, including a completely uninitialized node.
 			display = new Model3dDisplay(getGraphicsPanel(), null, settings);
+			display.setCamera(getCamera());
 			setUIOutput(display);
 			super.execute();
 
@@ -145,7 +147,11 @@ public class Ui3dModelNode extends BaseUINode {
 
 	private void loadValue(Model3dDisplay display, Object value) throws Exception {
 		if (value instanceof Model3d model) {
-			prepareModel(model);
+			if (!text("material-color").isEmpty() || !text("texture-file-path").isEmpty()
+					|| getAttribute("material-metallic").getValue() != null || getAttribute("material-roughness").getValue() != null) {
+				model = model.copyMaterials();
+				prepareModel(model, resourceBase(null));
+			}
 			installModel(display, model, "model3d", "");
 			return;
 		}
@@ -167,8 +173,9 @@ public class Ui3dModelNode extends BaseUINode {
 		String format = name.substring(dot + 1).toLowerCase(Locale.ROOT);
 		if (!format.equals("obj") && !format.equals("glb") && !format.equals("stl"))
 			throw new IllegalArgumentException("Unsupported model file extension: ." + format);
-		Model3d model = Model3dLoader.load(Files.readAllBytes(path), format, path.getParent());
-		prepareModel(model);
+		Path base = resourceBase(path);
+		Model3d model = Model3dLoader.load(Files.readAllBytes(path), format, base);
+		prepareModel(model, base);
 		installModel(display, model, format, path.toString());
 	}
 
@@ -181,8 +188,7 @@ public class Ui3dModelNode extends BaseUINode {
 		if ((data == null || data.length == 0) && file == null && obj.isEmpty())
 			return;
 
-		Path base = !text("resource-directory").isEmpty() ? Path.of(text("resource-directory")).toAbsolutePath()
-				: file == null ? null : file.getParent();
+		Path base = resourceBase(file);
 		if (data == null || data.length == 0) {
 			if (file != null)
 				data = Files.readAllBytes(file);
@@ -201,23 +207,33 @@ public class Ui3dModelNode extends BaseUINode {
 				throw new IllegalArgumentException("Set model-format to obj, glb, or stl for raw model-data");
 		}
 		Model3d model = Model3dLoader.load(data, format, base);
-		prepareModel(model);
+		prepareModel(model, base);
 		installModel(display, model, format, file == null ? "" : file.toString());
 	}
 
-	private void prepareModel(Model3d model) throws Exception {
+	private Path resourceBase(Path file) {
+		String directory = text("resource-directory");
+		return !directory.isEmpty() ? Path.of(directory).toAbsolutePath() : file == null ? null : file.getParent();
+	}
+
+	private void prepareModel(Model3d model, Path base) throws Exception {
 		Color color = text("material-color").isEmpty() ? null : Color.decode(text("material-color"));
-		java.awt.image.BufferedImage texture = text("texture-file-path").isEmpty() ? null
-				: Model3dLoader.image(Path.of(text("texture-file-path")));
+		Path texturePath = text("texture-file-path").isEmpty() ? null : Path.of(text("texture-file-path"));
+		if (texturePath != null && !texturePath.isAbsolute() && base != null
+				&& (Files.exists(base.resolve(texturePath)) || !Files.exists(texturePath)))
+			texturePath = base.resolve(texturePath);
+		java.awt.image.BufferedImage texture = texturePath == null ? null : Model3dLoader.image(texturePath);
 		for (Model3d.Material material : model.materials) {
 			if (color != null) {
+				material.linearColor = false;
 				material.r = color.getRed() / 255.;
 				material.g = color.getGreen() / 255.;
 				material.b = color.getBlue() / 255.;
 			}
 			if (texture != null) {
 				material.texture = texture;
-				material.flipV = true;
+				if (color == null)
+					material.r = material.g = material.b = 1;
 			}
 			material.metallic = number("material-metallic", material.metallic, 0, 1);
 			material.roughness = number("material-roughness", material.roughness, 0, 1);
@@ -239,6 +255,7 @@ public class Ui3dModelNode extends BaseUINode {
 		setAttributeValue("value", display.getValue());
 		setAttributeValue("loaded", display.isReady());
 		setAttributeValue("render-backend", display.getBackend());
+		setAttributeValue("current-zoom", display.getZoom());
 		double[] rotation = display.getRotation();
 		String[] axes = { "x", "y", "z" };
 		for (int i = 0; i < 3; i++)

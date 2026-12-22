@@ -22,7 +22,7 @@ public class InputController extends MouseAdapter implements MouseWheelListener 
 	public ArrayList<InputModule> inputModules = new ArrayList<InputModule>();
 	private GraphicsPanel graphicsPanel;
 	private Vector2D mouse = new Vector2D();
-	private boolean manualMouseMode = false;
+	private volatile boolean manualMouseMode = false;
 	// Kept strongly reachable for as long as the panel is alive.
 	private Object magnificationListener;
 
@@ -137,6 +137,11 @@ public class InputController extends MouseAdapter implements MouseWheelListener 
 		mousex = x;
 		mousey = y;
 		mouse.set(x, y);
+	}
+
+	/** True while a graph automation tool is driving the pointer. */
+	public boolean isManualMouseMode() {
+		return manualMouseMode;
 	}
 
 	public void setManualMouseMode(boolean manualMouseMode) {

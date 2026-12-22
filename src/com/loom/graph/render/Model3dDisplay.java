@@ -24,7 +24,7 @@ import com.jinteractive.math.Vector2D;
  * GPU rendering and context cleanup stay on one worker; Swing only draws
  * completed images.
  */
-public final class Model3dDisplay extends Display implements ValuableDisplay {
+public final class Model3dDisplay extends Display implements ValuableDisplay, GraphicsPanel.ZoomTarget {
 	private static final long serialVersionUID = 1L;
 	private Model3d model;
 	private final Model3dRenderer.Settings initial;
@@ -34,11 +34,11 @@ public final class Model3dDisplay extends Display implements ValuableDisplay {
 	private volatile String error = "", backend = "";
 	private volatile boolean closed;
 	private Model3dGpuRenderer renderer; // Worker thread only.
-	private double x, y, z, zoom;
-	private boolean dirty, renderQueued, dragging, resetRenderer;
+	private double x, y, z, zoom, panX, panY;
+	private boolean dirty, renderQueued, dragging, panning, resetRenderer;
 	private Object pendingValue;
 	private long valueRevision;
-	private int mouseX, mouseY;
+	private float mouseX, mouseY;
 
 	public Model3dDisplay(GraphicsPanel panel, Model3d model, Model3dRenderer.Settings settings) {
 		super(panel, panel.getCamera(1), new Box(0, 0, settings.width(), settings.height()));
@@ -59,31 +59,59 @@ public final class Model3dDisplay extends Display implements ValuableDisplay {
 			@Override
 			public void mousePressed(MouseEvent e) {
 				synchronized (Model3dDisplay.this) {
-					if (e.getButton() == MouseEvent.BUTTON1 && isHovered() && isEnabled()) {
-						dragging = true;
-						mouseX = e.getX();
-						mouseY = e.getY();
+					if (e.getButton() != MouseEvent.BUTTON1)
+						return;
+					dragging = false;
+					if (!isHovered())
+						return;
+					Vector2D point = getCamera().screenToWorld(new Vector2D(e.getX(), e.getY()));
+					dragging = blocksCameraPanAt(point);
+					if (!dragging)
+						return;
+					panning = e.isShiftDown();
+					if (e.getClickCount() == 2) {
+						panX = panY = 0;
+						x = initial.rotationX();
+						y = initial.rotationY();
+						zoom = initial.zoom();
+						requestRender();
 					}
+					mouseX = point.x;
+					mouseY = point.y;
 				}
 			}
 
 			@Override
 			public void mouseReleased(MouseEvent e) {
-				synchronized (Model3dDisplay.this) {
-					dragging = false;
-				}
+				if (e.getButton() == MouseEvent.BUTTON1)
+					onMouseUp(null, ButtonType.LEFT);
 			}
 
 			@Override
 			public void mouseDragged(MouseEvent e) {
 				synchronized (Model3dDisplay.this) {
-					if (dragging) {
-						y += (e.getX() - mouseX) * .01;
-						x += (e.getY() - mouseY) * .01;
-						mouseX = e.getX();
-						mouseY = e.getY();
-						requestRender();
+					if (!dragging)
+						return;
+					if (closed || !isEnabled() || !isEffectivelyVisible()
+							|| (e.getModifiersEx() & MouseEvent.BUTTON1_DOWN_MASK) == 0) {
+						dragging = false;
+						return;
 					}
+					Vector2D point = getCamera().screenToWorld(new Vector2D(e.getX(), e.getY()));
+					double dx = point.x - mouseX, dy = point.y - mouseY;
+					mouseX = point.x;
+					mouseY = point.y;
+					if (panning) {
+						// Screen-space offset in clip coordinates, independent of focal length.
+						panX += 2 * dx / bounds.size.x;
+						panY -= 2 * dy / bounds.size.y;
+					} else {
+						double speed = Math.PI / Math.min(bounds.size.x, bounds.size.y);
+						y += dx * Math.copySign(speed, Math.cos(Model3dCamera.ELEVATION + x));
+						if (dy != 0)
+							x = Model3dCamera.dragPitch(x, dy * speed);
+					}
+					requestRender();
 				}
 			}
 		};
@@ -110,6 +138,7 @@ public final class Model3dDisplay extends Display implements ValuableDisplay {
 			Model3d renderModel;
 			Object valueToLoad;
 			long renderRevision;
+			double offsetX, offsetY;
 			boolean recreateRenderer;
 			synchronized (this) {
 				if (!dirty || closed) {
@@ -121,6 +150,8 @@ public final class Model3dDisplay extends Display implements ValuableDisplay {
 				valueToLoad = pendingValue;
 				pendingValue = null;
 				renderRevision = valueRevision;
+				offsetX = panX;
+				offsetY = panY;
 				recreateRenderer = resetRenderer;
 				resetRenderer = false;
 				settings = new Model3dRenderer.Settings(initial.width(), initial.height(), x, y, z, zoom,
@@ -135,44 +166,43 @@ public final class Model3dDisplay extends Display implements ValuableDisplay {
 						renderModel = loadModel(valueToLoad);
 					} catch (IOException | IllegalArgumentException e) {
 						synchronized (this) {
-							if (renderRevision != valueRevision)
+							if (closed || renderRevision != valueRevision)
 								continue;
 							model = null;
 							error = "Model loading failed: " + e.getMessage();
-							frame = createPlaceholder(settings);
 							renderQueued = false;
 							graphicsPanel.repaint();
 						}
 						return;
 					}
 					synchronized (this) {
-						if (renderRevision != valueRevision)
+						if (closed || renderRevision != valueRevision)
 							continue;
 						model = renderModel;
 					}
 				}
 				if (renderModel == null) {
-					frame = createPlaceholder(settings);
-					backend = "";
 					graphicsPanel.repaint();
 					continue;
 				}
 				if (renderer == null)
 					renderer = new Model3dGpuRenderer(renderModel);
-				BufferedImage next = renderer.render(settings);
+				BufferedImage next = renderer.render(settings, offsetX, offsetY);
 				synchronized (this) {
-					if (!closed) {
+					if (!closed && renderRevision == valueRevision) {
 						frame = next;
 						backend = renderer.backend();
 						graphicsPanel.repaint();
 					}
 				}
 			} catch (RuntimeException | LinkageError e) {
-				error = "GPU rendering failed: " + e.getMessage();
+				releaseRenderer();
 				synchronized (this) {
+					if (closed || renderRevision != valueRevision)
+						continue;
+					error = "GPU rendering failed: " + e.getMessage();
 					renderQueued = false;
 				}
-				releaseRenderer();
 				return;
 			}
 		}
@@ -195,17 +225,23 @@ public final class Model3dDisplay extends Display implements ValuableDisplay {
 	 */
 	@Override
 	public synchronized void setValue(Object value) {
+		if (closed)
+			return;
 		if (value instanceof String path && path.isBlank())
 			value = null;
 		if (value != null && !(value instanceof Model3d) && !(value instanceof File) && !(value instanceof Path)
 				&& !(value instanceof String))
 			throw new IllegalArgumentException("Model3dDisplay value must be a Model3d, File, Path, string path, or null");
 		valueRevision++;
+		backend = "";
+		dragging = false;
 		error = "";
 		pendingValue = value instanceof Model3d || value == null ? null : value;
 		model = value instanceof Model3d ? (Model3d) value : null;
 		resetRenderer = true;
+		panX = panY = 0;
 		frame = createPlaceholder(initial);
+		graphicsPanel.repaint();
 		requestRender();
 	}
 
@@ -249,7 +285,7 @@ public final class Model3dDisplay extends Display implements ValuableDisplay {
 	}
 
 	public boolean isReady() {
-		return !closed && frame != null && error.isEmpty();
+		return !closed && !backend.isEmpty() && error.isEmpty();
 	}
 
 	private void releaseRenderer() {
@@ -266,7 +302,7 @@ public final class Model3dDisplay extends Display implements ValuableDisplay {
 	public void draw(Graphics2D g) {
 		BufferedImage current = frame;
 		if (current != null)
-			g.drawImage(current, 0, 0, null);
+			g.drawImage(current, 0, 0, Math.round(bounds.size.x), Math.round(bounds.size.y), null);
 	}
 
 	@Override
@@ -283,15 +319,39 @@ public final class Model3dDisplay extends Display implements ValuableDisplay {
 
 	@Override
 	public synchronized void onMouseUp(Vector2D mouse, ButtonType button) {
-		dragging = false;
+		if (button == ButtonType.LEFT)
+			dragging = false;
 	}
 
 	@Override
-	public synchronized void onScroll(Vector2D mouse, int amount) {
-		if (isHovered() && isEnabled()) {
-			zoom = Math.max(.1, Math.min(10, zoom * Math.exp(amount * .1)));
+	public boolean blocksCameraPanAt(Vector2D point) {
+		return !closed && isEnabled() && isEffectivelyVisible() && containsInteractivePoint(point);
+	}
+
+	@Override
+	public boolean blocksCameraZoomAt(Vector2D point) {
+		return blocksCameraPanAt(point);
+	}
+
+	@Override
+	public void onScroll(Vector2D mouse, int amount) {
+		if (isHovered() && blocksCameraZoomAt(mouse))
+			zoomBy(amount * .1);
+	}
+
+	@Override
+	public synchronized void zoomBy(double delta) {
+		if (closed || !Double.isFinite(delta))
+			return;
+		double next = Math.clamp(zoom * Math.exp(delta), .1, 10);
+		if (next != zoom) {
+			zoom = next;
 			requestRender();
 		}
+	}
+
+	public synchronized double getZoom() {
+		return zoom;
 	}
 
 	@Override

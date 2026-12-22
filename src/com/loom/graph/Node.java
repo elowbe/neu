@@ -481,6 +481,8 @@ public abstract class Node {
 					JSONObject attrObj = attrs.getJSONObject(i);
 					Attribute attribute = Attribute.fromJSON(node, attrObj);
 					if (attribute != null) {
+						// Serialized pins carry wiring, not the built-in enabled default.
+						if (attribute.isInput() && "enabled".equals(attribute.label)) attribute.setValue(true);
 						node.addAttribute(attribute);
 					}
 				}

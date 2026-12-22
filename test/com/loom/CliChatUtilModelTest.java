@@ -1,12 +1,21 @@
 package com.loom;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/** Offline regression checks for Codex model routing. */
+/** Offline regression checks for CLI model routing. */
 public final class CliChatUtilModelTest {
+	@Test
+	void preservesClaude56Versions() {
+		assertEquals("claude-opus-5-6", CliChatUtil.normalizeClaudeModel("anthropic:claude-opus-5-6"));
+		assertEquals("claude-sonnet-5-6", CliChatUtil.normalizeClaudeModel("anthropic:claude-sonnet-5-6"));
+		assertEquals("opus", CliChatUtil.normalizeClaudeModel("claude-opus-4-1"));
+	}
+
 	@Test
 	void regression() {
 		check("gpt-6.3-astra", "gpt-6.3-astra");

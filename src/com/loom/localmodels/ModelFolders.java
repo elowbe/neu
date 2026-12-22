@@ -14,7 +14,8 @@ import com.loom.ModelStorage;
 public final class ModelFolders {
 
 	/** @param id what the node asks for, standing in for a repo */
-	record Folder(String id, String name, Path path) {
+	record Folder(String id, String name, Path path, String details) {
+		Folder(String id, String name, Path path) { this(id, name, path, ""); }
 	}
 
 	private ModelFolders() {
@@ -29,6 +30,27 @@ public final class ModelFolders {
 			// Its drive is unplugged.
 		}
 		addSeedVr(folders);
+		try (var entries = Files.newDirectoryStream(ModelStorage.root().resolve("model-modules"))) {
+			for (Path folder : entries) {
+				String key = folder.getFileName().toString();
+				if (!key.matches("[a-f0-9]{64}") || Files.isSymbolicLink(folder)) continue;
+				try {
+					Path receipt = folder.resolve("receipt.json");
+					if (Files.size(receipt) > 2_000_000) continue;
+					var models = new org.json.JSONObject(Files.readString(receipt)).getJSONObject("models");
+					for (String ref : new java.util.TreeSet<>(models.keySet())) {
+						if (!ref.matches("[a-f0-9]{64}")) continue;
+						var model = models.getJSONObject(ref);
+						folders.add(new Folder("model-modules/" + ref, model.getString("name"), folder,
+								model.getString("device") + " · " + folder));
+					}
+				} catch (IOException | org.json.JSONException ignored) {
+					// Ignore incomplete installs.
+				}
+			}
+		} catch (IOException ignored) {
+			// No completed model modules on this drive yet.
+		}
 		return folders;
 	}
 

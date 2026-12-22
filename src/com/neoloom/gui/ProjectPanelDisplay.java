@@ -148,6 +148,11 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 			return false;
 		}
 
+		/** Imports a project graph as a module at the mouse in the active graph. */
+		default boolean addModuleNode(File file) {
+			return false;
+		}
+
 		/**
 		 * True when the mouse is over the visible agent chat. While
 		 * {@code dragging} the chat shows that a drop would attach there.
@@ -232,6 +237,7 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 
 	private boolean resizing;
 	private boolean resizeHovered;
+	private String selectedFileKey;
 	private String lastClickKey;
 	private long lastClickNanos;
 	private String hoverTooltipKey;
@@ -682,7 +688,7 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 	private float drawFilesSection(Graphics2D g, Snapshot snap, float w, float y) {
 		FileNode root = snap.tree();
 		Map<String, ChangeKind> folderChanges = folderChanges(snap.status());
-		File active = host.activeFile();
+		File active = isFocused() && selectedFileKey != null ? null : host.activeFile();
 		for (FileNode child : root.children()) {
 			y = drawFileNode(g, snap, child, 0, w, y, folderChanges, active);
 		}
@@ -706,7 +712,7 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 		String key = "file:" + node.path();
 		float hover = hoverOf(key, row);
 		boolean isActive = active != null && !node.directory() && active.getAbsoluteFile().equals(node.file().getAbsoluteFile());
-		if (isActive) {
+		if (isActive || (isFocused() && key.equals(selectedFileKey))) {
 			NeuUI.selection(g, row, 0.8f, false);
 		} else if (hover > 0.01f) {
 			g.setColor(NeuUI.withAlpha(NeuUI.HOVER, hover));
@@ -790,7 +796,7 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 			g.draw(NeuUI.round(new Rectangle2D.Float(row.x + 0.75f, row.y + 0.75f, row.width - 1.5f, row.height - 1.5f), 14));
 		}
 
-		Runnable click = node.directory() ? () -> toggleFolder(node.path()) : () -> clickFile(node);
+		Runnable click = node.directory() ? () -> toggleFolder(node.path()) : () -> pressFile(node.file(), key);
 		String tip = node.directory() ? null : session.project().relativize(node.file());
 		if (isPublic) {
 			String via = markedPublic ? "" : " (through a public folder)";
@@ -909,16 +915,30 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 		}
 	}
 
-	private void clickFile(FileNode node) {
-		String key = "file:" + node.path();
+	private static boolean isGraphFile(File file) {
+		return file.getName().toLowerCase(Locale.ROOT).endsWith(".neu");
+	}
+
+	private void pressFile(File file, String key) {
+		if (file.isFile()) {
+			selectedFileKey = key;
+			dragResource = file;
+			dragStart = localMouse();
+		}
+	}
+
+	private void clickFile(File file) {
 		long now = System.nanoTime();
-		boolean doubleClick = key.equals(lastClickKey) && now - lastClickNanos < 400_000_000L;
-		lastClickKey = key;
-		lastClickNanos = now;
-		if (node.name().toLowerCase(Locale.ROOT).endsWith(".neu")) {
-			host.openFile(node.file());
-		} else if (doubleClick) {
-			openWithSystem(node.file());
+		if (selectedFileKey.equals(lastClickKey) && now - lastClickNanos < 400_000_000L) {
+			lastClickKey = null;
+			if (isGraphFile(file)) {
+				host.openFile(file);
+			} else {
+				openWithSystem(file);
+			}
+		} else {
+			lastClickKey = selectedFileKey;
+			lastClickNanos = now;
 		}
 	}
 
@@ -1045,7 +1065,9 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 		Rectangle2D.Float row = new Rectangle2D.Float(4, y, w - 10, ROW);
 		String key = (stagedList ? "staged:" : "change:") + change.path();
 		float hover = hoverOf(key, row);
-		if (hover > 0.01f) {
+		if (isFocused() && key.equals(selectedFileKey)) {
+			NeuUI.selection(g, row, 0.8f, false);
+		} else if (hover > 0.01f) {
 			g.setColor(NeuUI.withAlpha(NeuUI.HOVER, hover));
 			g.fill(NeuUI.round(row, 14));
 		}
@@ -1116,7 +1138,8 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 			g.setColor(DIM);
 			g.drawString(NeuUI.fit(sm, folder, Math.round(avail - used - 10)), textX + used + 8, NeuUI.baseline(sm, cy));
 		}
-		addHit(row, () -> openChange(change), () -> openChangeMenu(change, stagedList, row), null,
+		File file = new File(session.project().root(), change.path());
+		addHit(row, isGraphFile(file) ? () -> pressFile(file, key) : null, () -> openChangeMenu(change, stagedList, row), null,
 				change.path() + "  -  " + describe(kind) + (stagedList ? " (staged)" : ""), key);
 		return y + ROW;
 	}
@@ -1130,16 +1153,6 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 		case UNTRACKED -> "new file";
 		case CONFLICTED -> "conflict";
 		};
-	}
-
-	private void openChange(Change change) {
-		File file = new File(session.project().root(), change.path());
-		if (!file.exists()) {
-			return;
-		}
-		if (file.getName().toLowerCase(Locale.ROOT).endsWith(".neu")) {
-			host.openFile(file);
-		}
 	}
 
 	private void drawCommitInput(Graphics2D g, Status status) {
@@ -1511,12 +1524,17 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 	@Override
 	public void onMouseDown(Vector2D mouse, ButtonType button) {
 		if (!isHovered()) {
+			lastClickKey = null;
 			if (editing && button == ButtonType.LEFT) {
 				editing = false;
 			}
 			return;
 		}
 		Vector2D local = localMouse();
+		Hit hit = hitAt(local);
+		if (button != ButtonType.LEFT || hit == null || lastClickKey != null && !lastClickKey.equals(hit.key())) {
+			lastClickKey = null;
+		}
 		if (button == ButtonType.LEFT && !isCollapsedView() && local.x >= bounds.size.x - RESIZE_GRAB) {
 			resizing = true;
 			return;
@@ -1526,24 +1544,22 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 			editing = false;
 			return;
 		}
-		Hit hit = hitAt(local);
 		if (button == ButtonType.LEFT) {
+			selectedFileKey = null;
 			if (hit == null || !"commitInput".equals(hit.key())) {
 				editing = false;
 			}
 			if (hit != null && hit.click() != null) {
 				hit.click().run();
 			}
-			File resource = hit == null ? null : projectFile(hit.key());
-			if (resource != null && resource.isFile()) {
-				dragResource = resource;
-				dragStart = local;
-			}
 		}
 	}
 
 	@Override
 	public void onMouseUp(Vector2D mouse, ButtonType button) {
+		if (button == ButtonType.LEFT && dragResource != null) {
+			releaseFile(localMouse());
+		}
 		if (button == ButtonType.RIGHT && isHovered()) {
 			Hit hit = hitAt(localMouse());
 			if (hit != null && hit.rightClick() != null) {
@@ -1602,21 +1618,12 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 	private float previewHover;
 	private boolean previewShown;
 
-	/** The project file being dragged (any file; only res/ ones can become Read File nodes). */
+	/** The pressed project file, pending a click or drag. */
 	private File dragResource;
 	private Vector2D dragStart;
 	private boolean resourceDragging;
 	/** True while the drag is over the agent chat, where releasing attaches the file. */
 	private boolean dragOverChat;
-
-	/** The project file a hit's row stands for, or null when it isn't one. */
-	private File projectFile(String key) {
-		if (key == null || !key.startsWith("file:")) {
-			return null;
-		}
-		NeuProject project = session.project();
-		return project == null ? null : new File(project.root(), key.substring("file:".length()));
-	}
 
 	/** The res/ file a hit's row stands for, or null when it isn't one. */
 	private File resourceFile(String key) {
@@ -1814,32 +1821,35 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 		g.fill(play);
 	}
 
-	/**
-	 * Starts a drag once a pressed project file moves, and drops it on release:
-	 * on the agent chat it is attached to the next message, and a res/ file on
-	 * the graph becomes a Read File node.
-	 */
 	private void trackResourceDrag(Vector2D local) {
-		if (dragResource == null) {
+		if (dragResource == null || !graphicsPanel.getInputController().lmd) {
 			return;
 		}
-		if (graphicsPanel.getInputController().lmd) {
-			if (!resourceDragging && local.distance(dragStart) > DRAG_THRESHOLD) {
-				resourceDragging = true;
-			}
-			if (resourceDragging) {
-				dragOverChat = host.trackAgentChatDrag(true);
-			}
-			return;
+		if (resourceDragging || local.distance(dragStart) > DRAG_THRESHOLD) {
+			resourceDragging = true;
+			dragOverChat = host.trackAgentChatDrag(true);
 		}
+	}
+
+	private void releaseFile(Vector2D local) {
 		File file = dragResource;
-		boolean dragged = resourceDragging;
-		boolean onChat = dragged && host.trackAgentChatDrag(false);
-		boolean drop = dragged && !onChat && overGraph(local);
+		// A quick drag can start and finish between two frames.
+		boolean dragged = resourceDragging || local.distance(dragStart) > DRAG_THRESHOLD;
 		dragResource = null;
 		dragStart = null;
 		resourceDragging = false;
 		dragOverChat = false;
+		if (!dragged) {
+			Hit hit = hitAt(local);
+			if (hit != null && selectedFileKey.equals(hit.key())) {
+				clickFile(file);
+			} else {
+				lastClickKey = null;
+			}
+			return;
+		}
+		lastClickKey = null;
+		boolean onChat = host.trackAgentChatDrag(false);
 		String path = session.project().relativize(file);
 		if (onChat) {
 			if (host.attachToAgentChat(List.of(file))) {
@@ -1849,23 +1859,29 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 			}
 			return;
 		}
-		if (!drop) {
+		if (!overGraph(local)) {
 			return;
 		}
-		if (resourceFile("file:" + path) == null) {
-			showFlash("Only res/ files become Read File nodes. Drop it on the agent chat to attach it.", true);
+		boolean module = isGraphFile(file);
+		if (!module && !path.startsWith(NeuProject.RES_DIR + "/")) {
+			showFlash("Drag a .neu or res/ file onto the graph, or attach this file to the agent chat.", true);
 			return;
 		}
-		if (host.addResourceNode(file, path)) {
-			showFlash("Added a Read File node for " + path, false);
-		} else {
-			showFlash("Open a graph to add " + path, true);
+		try {
+			boolean added = module ? host.addModuleNode(file) : host.addResourceNode(file, path);
+			if (added) {
+				showFlash(module ? "Added " + path + " as a module" : "Added a Read File node for " + path, false);
+			} else {
+				showFlash("Open a graph to add " + path, true);
+			}
+		} catch (RuntimeException e) {
+			showFlash("Could not import " + path + ": " + e.getMessage(), true);
 		}
 	}
 
 	/** True when the mouse is out over the graph canvas rather than the panel or the tab bar. */
 	private boolean overGraph(Vector2D local) {
-		return local.x > bounds.size.x && local.y > HEADER && local.y < bounds.size.y;
+		return local.x > bounds.size.x && local.x < graphicsPanel.getWidth() && local.y > HEADER && local.y < bounds.size.y;
 	}
 
 	/** The chip that follows the mouse while a resource is dragged. */
@@ -1876,16 +1892,17 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 		}
 		Vector2D mouse = localMouse();
 		String path = session.project().relativize(file);
-		boolean resource = resourceFile("file:" + path) != null;
-		boolean ready = dragOverChat || resource && overGraph(mouse);
+		boolean module = isGraphFile(file);
+		boolean canDrop = module || path.startsWith(NeuProject.RES_DIR + "/");
+		boolean ready = dragOverChat || canDrop && overGraph(mouse);
 		g.setFont(Neu.font_small.deriveFont(13f));
 		FontMetrics fm = g.getFontMetrics();
 		String label = NeuUI.fit(fm, path, 320);
 		g.setFont(NeuUI.smallFont());
 		FontMetrics hm = g.getFontMetrics();
 		String hint = dragOverChat ? "Release to attach to the agent chat"
-				: ready ? "Release to add a Read File node"
-						: resource ? "Drag onto the graph or the agent chat" : "Drag onto the agent chat";
+				: ready ? (module ? "Release to add a module" : "Release to add a Read File node")
+						: canDrop ? "Drag onto the graph or the agent chat" : "Drag onto the agent chat";
 		float chipW = Math.max(fm.stringWidth(label), hm.stringWidth(hint)) + 44;
 		float chipH = 44;
 		float x = mouse.x + 14;

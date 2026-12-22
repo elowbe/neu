@@ -13,6 +13,8 @@ import java.awt.geom.Rectangle2D;
 import java.awt.geom.RoundRectangle2D;
 import java.io.File;
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import javax.swing.Icon;
 
@@ -52,6 +54,7 @@ public class NeoFileDialogDisplay extends Display implements KeyListener {
 	}
 
 	private final NeoFileExplorerDisplay explorer;
+	private Predicate<KeyEvent> keys;
 	private final String title;
 	private String subtitle;
 	private final FontAwesome glyph;
@@ -119,6 +122,47 @@ public class NeoFileDialogDisplay extends Display implements KeyListener {
 		return showing;
 	}
 
+	/** Open a temporary picker, keeping graph shortcuts behind it and restoring focus on dismissal. */
+	public void showOnce(boolean multiple, Consumer<List<File>> result, Runnable cancel) {
+		Display previous = getFocused();
+		elevation = Integer.MAX_VALUE - 1;
+		explorer.elevation = Integer.MAX_VALUE;
+		keys = event -> {
+			if (!showing || isDestroyed()) return false;
+			Display focused = getFocused();
+			if (focused != null && focused != explorer
+					&& (focused instanceof NeoFileExplorerDisplay || focused.elevation >= explorer.elevation))
+				return false;
+			if (!explorer.isFocused()) explorer.takeFocus();
+			switch (event.getID()) {
+			case KeyEvent.KEY_PRESSED -> explorer.keyPressed(event);
+			case KeyEvent.KEY_TYPED -> explorer.keyTyped(event);
+			case KeyEvent.KEY_RELEASED -> explorer.keyReleased(event);
+			}
+			return true;
+		};
+		Runnable finish = () -> {
+			destroy();
+			if (previous != null && !previous.isDestroyed() && previous.isEnabled())
+				previous.takeFocus();
+		};
+		onDismiss = () -> {
+			finish.run();
+			if (cancel != null) cancel.run();
+		};
+		explorer.callback = option -> {
+			if (!explorer.selectionConfirmed) {
+				dismiss();
+				return;
+			}
+			List<File> files = multiple ? explorer.getSelectedFiles() : List.of(explorer.getSelectedFile());
+			finish.run();
+			result.accept(files);
+		};
+		graphicsPanel.addKeyInterceptor(keys);
+		show();
+	}
+
 	public void show() {
 		// Ride the topmost camera so nothing in the app can draw over the window
 		// (and hover goes to it first). Cameras can be added after construction.
@@ -161,6 +205,7 @@ public class NeoFileDialogDisplay extends Display implements KeyListener {
 	@Override
 	public void destroy() {
 		showing = false;
+		if (keys != null) graphicsPanel.removeKeyInterceptor(keys);
 		graphicsPanel.removeKeyListener(this);
 		if (!explorer.isDestroyed()) {
 			explorer.destroy();

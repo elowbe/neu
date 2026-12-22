@@ -3,15 +3,10 @@ package com.loom.graph.nodes;
 import com.jinteractive.gui.neo.HostDialogs;
 
 import java.awt.image.BufferedImage;
-import java.io.File;
-import java.io.IOException;
 
-import javax.imageio.ImageIO;
-import javax.swing.JFrame;
 import javax.swing.SwingUtilities;
 
 import com.loom.ImageComparison;
-import com.loom.ImageDisplayFrame;
 import com.jinteractive.media.Video;
 import com.loom.graph.Attribute;
 import com.loom.graph.Graph;
@@ -73,15 +68,7 @@ public class ImageComparisonDisplayNode extends Node {
 				// other callers of ImageComparison keep the split-bar default.
 				ImageComparison.lastClickToToggle = clickToToggle;
 				try {
-					if (leftImage != null && rightImage != null) {
-						new ImageComparison(leftImage, rightImage);
-					} else if (leftVideo != null && rightVideo != null) {
-						new ImageComparison(leftVideo, rightVideo);
-					} else if (leftImage != null && rightVideo != null) {
-						new ImageComparison(leftImage, rightVideo);
-					} else if (leftVideo != null && rightImage != null) {
-						new ImageComparison(leftVideo, rightImage);
-					}
+					ImageComparison.showComparison(leftImage, leftVideo, rightImage, rightVideo);
 				} finally {
 					ImageComparison.lastClickToToggle = false;
 				}

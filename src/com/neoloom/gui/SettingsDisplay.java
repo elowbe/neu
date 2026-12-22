@@ -47,6 +47,9 @@ import com.jinteractive.main.GraphicsPanel;
 import com.jinteractive.math.Vector2D;
 import com.loom.LoomSettings;
 import com.loom.ModelStorage;
+import com.loom.modelmodules.ModelReview;
+import com.loom.modelmodules.ModelSecurity;
+import com.loom.modelmodules.ModelSecurity.Mode;
 import com.loom.comfyui.LoomComfyUI;
 import com.loom.graph.nodes.LMStudioChatNode;
 import com.loom.llamacpp.LlamaCppUtility;
@@ -356,6 +359,7 @@ public class SettingsDisplay extends Display implements KeyListener {
         if (!tutorialPreview) panel.addKeyListener(this);
 
         registerPage(new GeneralPage());
+        registerPage(new SecurityPage());
         registerPage(new ToolsPage());
         registerPage(new AgentPage());
         registerPage(new ClaudeCodePage());
@@ -793,6 +797,7 @@ public class SettingsDisplay extends Display implements KeyListener {
     private static IconCode pageIcon(PageInfo info) {
         return switch (info.id()) {
         case "application.general" -> FontAwesome.SLIDERS;
+        case "application.security" -> FontAwesome.SHIELD;
         case "application.tools" -> FontAwesome.WRENCH;
         case "ai.agent" -> FontAwesome.MAGIC;
         case "ai.claude" -> FontAwesome.TERMINAL;
@@ -1550,6 +1555,105 @@ public class SettingsDisplay extends Display implements KeyListener {
             if (neu != null) {
                 neu.setDeveloperModeEnabled(developerMode);
                 neu.setMaxFrameRate(fps);
+            }
+        }
+    }
+
+    private final class SecurityPage extends FormPage {
+        private ModelSecurity saved = tutorialPreview ? ModelSecurity.DEFAULT : ModelSecurity.load();
+        private Mode mode = saved.mode();
+        private boolean remote = saved.allowRemote();
+        private boolean downloads = saved.askDownloads();
+        private boolean remember = saved.rememberTrust();
+        private final Rectangle[] modes = {new Rectangle(), new Rectangle(), new Rectangle()};
+        private final Rectangle remoteBounds = new Rectangle(), downloadsBounds = new Rectangle(),
+                rememberBounds = new Rectangle(), resetBounds = new Rectangle();
+
+        @Override public PageInfo info() {
+            return new PageInfo("application.security", "General", "Code Execution", "Code Execution Security",
+                    "Control how Neu reviews and runs Python model modules. Code runs with your account’s permissions.");
+        }
+
+        @Override public void draw(SettingsDisplay host, Graphics2D g, Rectangle area) {
+            int y = drawHeader(g, area);
+            int x = area.x + 20, width = area.width - 40;
+            drawCard(g, new Rectangle(area.x, y, area.width, 145));
+            drawFieldLabel(g, "Unapproved model code", switch (mode) {
+                case AGENT -> "Review automatically. Ask me if the agent flags a risk, fails or cannot decide.";
+                case ASK -> "Ask me first. I can choose agent review for a module in the approval dialog.";
+                case BLOCK -> "Prevent new model runs and package resolution, including previously trusted modules.";
+            }, x, y + 26);
+            int step = (width + 8) / modes.length;
+            for (Mode choice : Mode.values()) {
+                Rectangle button = modes[choice.ordinal()];
+                button.setBounds(x + choice.ordinal() * step, y + 60, step - 8, 34);
+                drawButton(g, button, switch (choice) {
+                    case AGENT -> "Agent review";
+                    case ASK -> "Ask first";
+                    case BLOCK -> "Block execution";
+                }, choice == mode);
+            }
+            g.setFont(NeuUI.smallFont());
+            g.setColor(MUTED);
+            g.drawString("The selected AI model receives the code and manifest. Reviews can miss unsafe code.", x, y + 121);
+
+            y += 157;
+            drawCard(g, new Rectangle(area.x, y, area.width, 204));
+            option(g, remoteBounds, x, y + 12, width, remote, "Allow external review providers",
+                    "Allow Codex, Claude and Ollama. Turn off to use only Neu’s built-in local model or ask me.");
+            option(g, downloadsBounds, x, y + 76, width, downloads, "Review downloads and dependencies myself",
+                    "Ask me about unapproved modules that declare external model files or Python packages.");
+            option(g, rememberBounds, x, y + 140, width, remember, "Remember approvals",
+                    "Allow session and project trust and reuse agent verdicts. Turn off to ignore saved approvals.");
+
+            y += 216;
+            drawCard(g, new Rectangle(area.x, y, area.width, 70));
+            resetBounds.setBounds(x + width - 160, y + 18, 160, 34);
+            drawFieldLabel(g, "Approval history", "Forget all session decisions and saved project approvals.",
+                    x, y + 27, width - 176);
+            drawButton(g, resetBounds, "Clear approvals", NeuUI.ButtonStyle.DANGER);
+        }
+
+        private void option(Graphics2D g, Rectangle box, int x, int y, int width, boolean checked,
+                String label, String help) {
+            box.setBounds(x, y, width, 52);
+            drawCheckbox(g, box, checked, label);
+            g.setFont(NeuUI.smallFont());
+            g.setColor(MUTED);
+            g.drawString(clipText(g.getFontMetrics(), help, width - 30), x + 30, y + 40);
+        }
+
+        @Override public void onMouseDown(SettingsDisplay host, Vector2D point, Rectangle area) {
+            if (tutorialPreview || graphicsPanel.getInputController().isManualMouseMode()) return;
+            clearEditorFocus();
+            for (Mode choice : Mode.values()) {
+                if (modes[choice.ordinal()].contains(point.x, point.y)) mode = choice;
+            }
+            if (remoteBounds.contains(point.x, point.y)) remote = !remote;
+            if (downloadsBounds.contains(point.x, point.y)) downloads = !downloads;
+            if (rememberBounds.contains(point.x, point.y)) remember = !remember;
+            if (resetBounds.contains(point.x, point.y)) {
+                NeuModal.choose(graphicsPanel, "Clear all model approvals?",
+                        "Immediately forget approvals for every project and graph. Running models will continue.",
+                        choice -> {
+                            if (choice != 1 || graphicsPanel.getInputController().isManualMouseMode()) return;
+                            try {
+                                ModelReview.resetAll();
+                                statusMessage = "Model approvals cleared";
+                                statusIsError = false;
+                            } catch (IOException failure) {
+                                statusMessage = "Could not clear approvals. " + failure.getMessage();
+                                statusIsError = true;
+                            }
+                        }, "Cancel", "Clear approvals");
+            }
+        }
+
+        @Override public void save() throws IOException {
+            var updated = new ModelSecurity(mode, remote, downloads, remember);
+            if (!updated.equals(saved)) {
+                updated.save();
+                saved = updated;
             }
         }
     }

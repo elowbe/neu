@@ -61,3 +61,5 @@ __pycache__/
 /tools.json.lock
 /temp/
 /workflows/
+MODEL_MODULES.md
+/.lwjgl

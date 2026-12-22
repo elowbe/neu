@@ -408,6 +408,15 @@ public class ModuleNode extends Node {
 		copyAllOutputs();
 	}
 
+	/** Progress without hydrating an idle module. */
+	public String modelProgress() {
+		Graph loaded = moduleGraph;
+		if (loaded != null) for (Node child : loaded.getNodeList()) {
+			if (child instanceof ModelTaskNode task && task.calculating) return task.progress;
+		}
+		return "";
+	}
+
 	private void copyCompletedOutputs() {
 		for (ModuleOutputNode output : outputNodes) {
 			if (output.complete && output.isEnabled()) {
@@ -418,6 +427,13 @@ public class ModuleNode extends Node {
 	}
 
 	private void copyAllOutputs() {
+		for (Node child : moduleGraph.getNodeList()) {
+			if (child instanceof ModelTaskNode && child.getAttribute("error").getValue() instanceof String error
+					&& !error.isBlank()) {
+				setAttribute("error", error);
+				break;
+			}
+		}
 		for (ModuleOutputNode output : outputNodes) {
 			Attribute outputAttr = outputAttributes.get(output);
 			outputAttr.setValue(output.getAttribute("value").getValue());

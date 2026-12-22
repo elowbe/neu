@@ -92,7 +92,39 @@ public final class Model3dTest {
     private static int difference(BufferedImage a,BufferedImage b) { int count=0;for(int y=0;y<a.getHeight();y++)for(int x=0;x<a.getWidth();x++)if(a.getRGB(x,y)!=b.getRGB(x,y))count++;return count; }
     private static void check(boolean condition,String message) { if(!condition)throw new AssertionError(message); }
     private static void expectFailure(byte[] data,String format,Path base) throws Exception { try { Model3dLoader.load(data,format,base);throw new AssertionError("Accepted invalid "+format); }catch(IOException expected){} }
+    @Test
+    void glbMaterialChannelsAndTextureTransform() throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2,2,BufferedImage.TYPE_INT_RGB),"png",bytes);
+        byte[] scene = glb(bytes.toByteArray(), json -> json
+                .replace("\"asset\":", "\"extensionsRequired\":[\"KHR_texture_transform\"],\"asset\":")
+                .replace("\"TEXCOORD_0\":1", "\"TEXCOORD_1\":1,\"COLOR_0\":0")
+                .replace("\"baseColorTexture\":{\"index\":0}", """
+                    "metallicRoughnessTexture":{"index":0,"texCoord":1},
+                    "baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{
+                        "texCoord":1,"scale":[0.5,0.25],"offset":[0.1,0.2]}}}
+                    """)
+                .replace("\"pbrMetallicRoughness\":", """
+                    "normalTexture":{"index":0,"texCoord":1,"scale":0.5},
+                    "emissiveTexture":{"index":0,"texCoord":1},
+                    "occlusionTexture":{"index":0,"texCoord":1,"strength":0.25},
+                    "pbrMetallicRoughness":
+                    """));
+        Model3d model = Model3dLoader.load(scene,"glb",null);
+        Material m = model.materials.getFirst();
+        check(model.textureCount()==1 && m.texture==m.normalMap.image() && m.texture==m.occlusionMap.image()
+                && m.texture==m.emissiveMap.image() && m.texture==m.metallicRoughnessMap.image(), "Shared GLB image");
+        check(m.normalScale==.5 && m.occlusionStrength==.25 && !m.flipV, "Material map controls");
+        Vertex b = model.triangles.getFirst().b();
+        check(Math.abs(m.uv.u(b)-.6)<1e-6 && Math.abs(m.uv.v(b)-.2)<1e-6, "Transformed second UV set");
+        check(b.color().equals(new Vec(1,0,0)), "Vertex colors survive normalization");
+    }
+
     private static byte[] glb(byte[] png) {
+        return glb(png, java.util.function.UnaryOperator.identity());
+    }
+
+    private static byte[] glb(byte[] png, java.util.function.UnaryOperator<String> edit) {
         ByteBuffer bin=ByteBuffer.allocate(68+png.length).order(ByteOrder.LITTLE_ENDIAN);
         for(float f:new float[]{0,0,0,0,0,1,0,0,1,0,0,1,0,0,1})bin.putFloat(f);
         bin.putShort((short)0).putShort((short)1).putShort((short)2).putShort((short)0).put(png);
@@ -105,7 +137,7 @@ public final class Model3dTest {
              "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]}],
              "nodes":[{"translation":[5,0,0],"children":[1,2]},{"mesh":0},{"mesh":0,"translation":[2,0,0],"scale":[2,1,1]}],"scenes":[{"nodes":[0]}],"scene":0}
             """.formatted(bin.capacity(),png.length);
-        byte[] raw=json.getBytes(StandardCharsets.UTF_8);int jsonLength=(raw.length+3)/4*4,binLength=(bin.capacity()+3)/4*4;
+        byte[] raw=edit.apply(json).getBytes(StandardCharsets.UTF_8);int jsonLength=(raw.length+3)/4*4,binLength=(bin.capacity()+3)/4*4;
         ByteBuffer result=ByteBuffer.allocate(28+jsonLength+binLength).order(ByteOrder.LITTLE_ENDIAN);
         result.putInt(0x46546c67).putInt(2).putInt(result.capacity()).putInt(jsonLength).putInt(0x4e4f534a).put(raw);while(result.position()<20+jsonLength)result.put((byte)' ');
         result.putInt(binLength).putInt(0x004e4942).put(bin.array());return result.array();

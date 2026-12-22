@@ -27,7 +27,7 @@ import com.jinteractive.main.ButtonType;
 import com.jinteractive.main.Camera;
 import com.jinteractive.main.Colors;
 import com.jinteractive.main.Console;
-import com.jinteractive.main.FileUtil;
+import com.loom.modelmodules.ModelRelease;
 import com.jinteractive.main.Fonts;
 import com.jinteractive.main.GraphicsPanel;
 import com.jinteractive.main.Window;
@@ -40,6 +40,7 @@ import com.loom.graph.Node;
 import com.loom.graph.nodes.UiCameraNode;
 import com.loom.graph.nodes.UiWindowNode;
 import com.loom.gui.AppWindowDisplay;
+import com.loom.gui.ModalInput;
 
 /**
  * Entry point of applications built from a graph. Runs the {@code app.neu}
@@ -96,8 +97,13 @@ public class GraphAppLauncher extends GraphicsPanel {
 
 	public static void start() {
 		Console.filterLevel = Console.FilterLevel.PRODUCTION;
-		String code = FileUtil.readInternalFile(GRAPH_RESOURCE);
+		String code;
+		try (var resource = GraphAppLauncher.class.getResourceAsStream("/" + GRAPH_RESOURCE)) {
+			code = new String(resource.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+		} catch (java.io.IOException error) { throw new java.io.UncheckedIOException(error); }
+		ModelRelease release = ModelRelease.read(code);
 		Graph graph = Graph.fromJSON(new JSONObject(code));
+		if (release != null) release.bind(graph);
 
 		ArrayList<Node> windowNodes = graph.findNodes("UiWindowNode");
 		if (windowNodes.isEmpty()) {
@@ -175,6 +181,8 @@ public class GraphAppLauncher extends GraphicsPanel {
 			}
 		};
 		UiCameraNode.GRAPHICS_PANEL = panel;
+		if (release != null) release.onProgress(panel::modelProgress);
+		com.loom.modelmodules.ModelReview.install(panel);
 		Window window = new Window(null, "app", 1500, 1400, panel);
 		window.frame.setResizable(false);
 		// The OS window is the graph's window: its modes and resizing apply to the frame.
@@ -245,15 +253,58 @@ public class GraphAppLauncher extends GraphicsPanel {
 		}
 	}
 
+	private record ModelProgress(long started, String message) {}
+	private final java.util.concurrent.ConcurrentMap<Thread, ModelProgress> preparation = new java.util.concurrent.ConcurrentHashMap<>();
+
+	private void modelProgress(String text) {
+		if (text.isBlank()) preparation.remove(Thread.currentThread());
+		else preparation.compute(Thread.currentThread(), (key, old) ->
+				new ModelProgress(old == null ? System.nanoTime() : old.started(), text));
+	}
+
 	public void drawGui(Graphics2D g2d) {
 		setBackground(Colors.black);
 		antialiasing = true;
+		if (!preparation.isEmpty()) {
+			ModelProgress task = preparation.values().stream().findFirst().orElse(null);
+			if (task == null || System.nanoTime() - task.started() < 350_000_000L) return;
+			String text = task.message();
+			Graphics2D g = (Graphics2D) g2d.create();
+			try {
+				g.setFont(new java.awt.Font("SansSerif", java.awt.Font.PLAIN, 14));
+				int width = Math.min(getWidth() - 32, g.getFontMetrics().stringWidth(text) + 36);
+				int x = (getWidth() - width) / 2, y = getHeight() - 68;
+				g.setColor(new java.awt.Color(20, 24, 30, 235));
+				g.fillRoundRect(x, y, width, 42, 16, 16);
+				g.clipRect(x + 12, y, width - 24, 42);
+				g.setColor(java.awt.Color.WHITE);
+				g.drawString(text, x + 18, y + 26);
+			} finally { g.dispose(); }
+		}
 	}
 
 	public void draw(Graphics2D g2d) {
 	}
 
 	public void update(float delta) {
+	}
+
+	private final ModalInput modals = new ModalInput(this, display -> false);
+
+	@Override protected void processKeyEvent(KeyEvent event) {
+		if (!modals.consumeRelease(event)) super.processKeyEvent(event);
+	}
+
+	@Override public void onMouseDown(ButtonType button) {
+		if (!modals.mouseDown(button)) super.onMouseDown(button);
+	}
+
+	@Override public void onMouseUp(ButtonType button) {
+		if (!modals.mouseUp(button)) super.onMouseUp(button);
+	}
+
+	@Override public void onScroll(int amount, boolean horizontal, boolean control) {
+		if (!modals.scroll(amount, horizontal)) super.onScroll(amount, horizontal, control);
 	}
 
 	@Override

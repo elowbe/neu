@@ -39,6 +39,12 @@ public final class AgentGuidance {
 			Build a maintainable Neu project. Plan a short file layout around independently editable parts, \
 			reusing existing folders and modules. Keep the graph responsible for composition, reusable graph \
 			behavior in src/ modules, and implementation files and data under res/. Keep each entry point small.
+			- For substantial projects, build and test feature modules BEFORE wiring the entry graph. Split distinct \
+			responsibilities even when used only once. For example, create data/parse-orders and reports/totals \
+			with edit_submodule, test each with run_submodule, then connect their typed terminals in main. \
+			Create topic folders as needed by using nested module names. Leave small fixes local.
+			- Exception for model modules: keep each inference .neu self-contained. Embed its adapter, locks and \
+			download plan with the model tools. Never put its implementation in res/ or depend on siblings.
 			- For 3D, store each model's geometry or profile and material data in its own file. Separate scene \
 			placement, tracks or levels, shader stages, textures, controls and geometry helpers. A model change \
 			should normally touch just its data. Load assets once at initialization and reuse GPU resources.

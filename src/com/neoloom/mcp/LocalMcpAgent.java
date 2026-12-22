@@ -203,6 +203,19 @@ public final class LocalMcpAgent implements McpAgent {
 		Worker.INSTANCE.cancel(this);
 	}
 
+	/** Independent text-only inference, without the authoring session's history or tools. */
+	String review(String instructions, String input, java.util.function.BooleanSupplier stopped) throws Exception {
+		var messages = List.of(new JSONObject().put("role", "system").put("content", instructions),
+				new JSONObject().put("role", "user").put("content", input));
+		return Worker.INSTANCE.generate(this, job(messages, null, false), new Listener() {
+			public void onText(String delta) {}
+			public void onToolCall(String name, String arguments) {}
+			public void onToolResult(String name, boolean error, String result) {}
+		}, () -> {
+			if (cancelled || stopped.getAsBoolean()) throw new StoppedException();
+		}).optString("text");
+	}
+
 	private void checkCancelled(Request request) throws StoppedException {
 		if (cancelled || request.cancelled().getAsBoolean()) {
 			throw new StoppedException();

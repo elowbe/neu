@@ -100,7 +100,10 @@ public final class ProjectSubmoduleMcpToolsTest {
 			check(Submodules.folder(graph).equals(project.srcDir()), "project graphs keep submodules in src/");
 
 			// The agent sees the project, its modules, library and resources.
+			Files.createDirectories(project.srcDir().toPath().resolve("ui/forms"));
+			String entry = Files.readString(project.mainFile().toPath());
 			String context = ProjectAgentContext.describe(graph);
+			check(context.contains("ui/forms/") && context.contains("even when used once"), context);
 			check(context.contains("src/main.neu, the project's entry point") && context.contains("ui/button")
 					&& context.contains("lib/text-tools") && context.contains("res/logo.png")
 					&& !context.contains("  main :"), "context:\n" + context);
@@ -117,6 +120,7 @@ public final class ProjectSubmoduleMcpToolsTest {
 
 			CallResult built = call(client, "edit_submodule",
 					new JSONObject().put("name", "math/add-one").put("script", ADD_ONE));
+			check(entry.equals(Files.readString(project.mainFile().toPath())), "module-only edit touched entry");
 			File addOne = new File(project.srcDir(), "math/add-one.neu");
 			check(addOne.isFile() && !new File(project.srcDir(), "source.txt").exists(),
 					"saved to src/math/add-one.neu: " + built.text());

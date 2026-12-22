@@ -3,17 +3,23 @@ package com.neoloom.main;
 import org.junit.jupiter.api.Test;
 
 import java.awt.event.KeyEvent;
+import java.awt.geom.Rectangle2D;
+import java.awt.image.BufferedImage;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import com.jinteractive.gui.Display;
 import com.jinteractive.gui.neo.NeoFileExplorerDisplay;
 import com.jinteractive.main.AppDirs;
+import com.jinteractive.main.ButtonType;
+import com.jinteractive.math.Vector2D;
 import com.loom.ProjectResources;
+import com.loom.graph.nodes.ModuleNode;
 import com.neoloom.gui.ProjectPanelDisplay;
 import com.neoloom.project.NeuProject;
 
@@ -93,9 +99,12 @@ public final class ProjectPanelLifecycleTest {
 			checkOpen(editor, folder);
 			var beforeSwitch = editor.projectSession();
 			NeuProject other = NeuProject.create(root.resolve("other").toFile(), "Other");
+			File module = new File(other.srcDir(), "component.neu");
+			Files.copy(other.mainFile().toPath(), module.toPath());
 			editor.chooseProject(other.root());
 			checkOpen(editor, other.root());
 			check(editor.projectSession() != beforeSwitch, "Switching projects reused the old session");
+			checkFileGestures(editor, module);
 		} finally {
 			editor.closeProject();
 			editor.destroy();
@@ -104,6 +113,90 @@ public final class ProjectPanelLifecycleTest {
 			}
 		}
 		System.out.println("Project panel lifecycle passed");
+	}
+
+	private static void checkFileGestures(Editor editor, File module) throws Exception {
+		CountDownLatch scanned = new CountDownLatch(1);
+		editor.projectSession().query(git -> scanned.countDown(), error -> { throw new AssertionError(error); });
+		check(scanned.await(5, TimeUnit.SECONDS), "Project scan did not finish");
+		editor.update(0.016f);
+		ProjectPanelDisplay panel = editor.getProjectPanel();
+		var graphics = new BufferedImage(1200, 760, BufferedImage.TYPE_INT_RGB).createGraphics();
+		try {
+			editor.getCamera(0).size.set(editor.getWidth(), editor.getHeight());
+			panel.getCamera().size.set(editor.getWidth(), editor.getHeight());
+			editor.tabMenu.think(0.016f);
+			panel.draw(graphics);
+		} finally {
+			graphics.dispose();
+		}
+		String key = "file:" + editor.currentProject().relativize(module);
+		Vector2D row = fileRow(panel, key);
+		var input = editor.getInputController();
+		input.setManualMouseMode(true);
+		input.setManualMousePosition(row.x, row.y);
+		Display.setHovered(panel);
+		NeuGraph graph = Neu.mainNodeGraph;
+		int before = graph.graph.getNodeList().size();
+		editor.onMouseDown(ButtonType.LEFT);
+		editor.onMouseUp(ButtonType.LEFT);
+		check(Neu.mainNodeGraph == graph && panel.isFocused() && key.equals(field(panel, "selectedFileKey")),
+				"A click should select the row without opening it");
+
+		// The second press can still become a drag, even within the double-click interval.
+		editor.onMouseDown(ButtonType.LEFT);
+		Display.setHovered(null);
+		input.setManualMousePosition(710, 360);
+		Vector2D drop = editor.getCamera(0).getWorldMouse();
+		editor.onMouseUp(ButtonType.LEFT);
+		check(Neu.mainNodeGraph == graph && graph.graph.getNodeList().size() == before + 1,
+				"Dropping a graph should add one module to the active tab");
+		var added = graph.graph.getNodeList().getLast();
+		check(added instanceof ModuleNode && module.getAbsolutePath().equals(added.properties.getString("origin")),
+				"The module must reference the dragged file");
+		check(graph.displayOf(added).getBounds().position.distance(drop) < 0.01f, "Module missed the drop position");
+		graph.undo();
+		check(graph.graph.getNodeList().size() == before, "Undo should remove the module");
+
+		Display.setHovered(panel);
+		input.setManualMousePosition(row.x, row.y);
+		editor.onMouseDown(ButtonType.LEFT);
+		editor.onMouseUp(ButtonType.LEFT);
+		check(Neu.mainNodeGraph == graph, "A drag should not count towards a double click");
+
+		// Returning to the pressed row after a drag cancels it without opening the file.
+		input.lmd = true;
+		editor.onMouseDown(ButtonType.LEFT);
+		input.setManualMousePosition(710, 360);
+		panel.think(0.016f);
+		input.setManualMousePosition(row.x, row.y);
+		input.lmd = false;
+		editor.onMouseUp(ButtonType.LEFT);
+		check(Neu.mainNodeGraph == graph && graph.graph.getNodeList().size() == before, "Drag cancellation failed");
+
+		editor.onMouseDown(ButtonType.LEFT);
+		editor.onMouseUp(ButtonType.LEFT);
+		check(Neu.mainNodeGraph == graph, "A canceled drag should not count towards a double click");
+		editor.onMouseDown(ButtonType.LEFT);
+		editor.onMouseUp(ButtonType.LEFT);
+		check(module.equals(Neu.mainNodeGraph.file), "A double click should open the graph");
+	}
+
+	private static Vector2D fileRow(ProjectPanelDisplay panel, String key) throws Exception {
+		for (Object hit : (List<?>) field(panel, "hits")) {
+			if (key.equals(field(hit, "key"))) {
+				Rectangle2D row = (Rectangle2D) field(hit, "rect");
+				Vector2D center = new Vector2D(row.getCenterX(), row.getCenterY());
+				return panel.getCamera().worldToScreen(panel.getBounds().position.add(center));
+			}
+		}
+		throw new AssertionError("Missing file row " + key);
+	}
+
+	private static Object field(Object target, String name) throws Exception {
+		var field = target.getClass().getDeclaredField(name);
+		field.setAccessible(true);
+		return field.get(target);
 	}
 
 	private static void checkOpen(Editor editor, File folder) {

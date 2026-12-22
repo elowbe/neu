@@ -1581,6 +1581,35 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 		}
 	}
 
+	/** A hovered viewport can own precise wheel and native pinch gestures exclusively. */
+	public interface ZoomTarget {
+		void zoomBy(double logarithmicDelta);
+	}
+
+	private ZoomTarget hoveredZoomTarget() {
+		Display hovered = Display.getHovered();
+		return hovered instanceof ZoomTarget target && hovered.graphicsPanel == this && hovered.isEnabled()
+				&& hovered.blocksCameraZoomAt(hovered.getCamera().getWorldMouse()) ? target : null;
+	}
+
+	@Override
+	public void onMagnify(double amount) {
+		ZoomTarget target = hoveredZoomTarget();
+		if (target != null)
+			target.zoomBy(amount);
+	}
+
+	@Override
+	public void onScroll(int amount, double preciseAmount, boolean horizontal, boolean control) {
+		ZoomTarget target = hoveredZoomTarget();
+		if (target != null && !isTrackpadPanning()) {
+			if (!horizontal)
+				target.zoomBy(preciseAmount * .1);
+			return;
+		}
+		onScroll(amount, horizontal, control);
+	}
+
 	@Override
 	public void onScroll(int amount, boolean horizontal, boolean control) {
 

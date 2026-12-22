@@ -82,35 +82,60 @@ public final class Model3dLoader {
     }
     private static Path resolve(Path base,String name) throws IOException {
         if(base==null) throw new IOException("External asset requires model-file-path or resource-directory: "+name);
-        return base.resolve(name).normalize();
+        return base.resolve(unquote(name).replace('\\', '/')).normalize();
+    }
+    private static String unquote(String s) {
+        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) return s.substring(1, s.length()-1);
+        return s;
+    }
+    private static String rest(String[] p, int start) {
+        return unquote(String.join(" ", Arrays.copyOfRange(p, start, p.length)));
     }
     private static Model3d obj(String text,Path base) throws IOException {
         Model3d model=new Model3d(); List<Vec> positions=new ArrayList<>(),normals=new ArrayList<>(); List<double[]> uv=new ArrayList<>();
-        Map<String,Material> materials=new HashMap<>(); Material current=new Material();
+        Map<String,Material> materials=new HashMap<>();
+        Material fallback = new Material(), current = fallback;
+        List<Vec> colors = new ArrayList<>();
+        boolean usesMaterials = false;
         // Load libraries before faces, including files with usemtl before mtllib.
         for(Iterator<String> lines=text.lines().iterator(); lines.hasNext();) {
             String line=lines.next();
             String[] p=tokens(line);
-            if(p.length>1 && p[0].equals("mtllib")) for(int i=1;i<p.length;i++) mtl(resolve(base,p[i]),materials);
+            if (p.length > 1 && p[0].equals("usemtl")) usesMaterials = true;
+            if (p.length > 1 && p[0].equals("mtllib")) {
+                Path whole = resolve(base, rest(p,1));
+                if (p.length == 2 || Files.isRegularFile(whole)) mtl(whole, materials);
+                else for (int i=1; i<p.length; i++) mtl(resolve(base,p[i]),materials);
+            }
         }
+        // Some single-material exporters omit the redundant usemtl directive.
+        if (!usesMaterials && materials.size() == 1) current = materials.values().iterator().next();
         for(Iterator<String> lines=text.lines().iterator(); lines.hasNext();) {
             String line=lines.next();
             previewCheck(Math.max(positions.size(), Math.max(normals.size(), uv.size())));
             String[] p=tokens(line); if(p.length==0) continue;
             switch(p[0]) {
-                case "v" -> positions.add(vec(p,1));
+                case "v" -> {
+                    positions.add(vec(p,1));
+                    // Scanned OBJ meshes often store RGB directly after XYZ.
+                    if (p.length == 7) {
+                        colors.add(vec(p,4));
+                        fallback.r = fallback.g = fallback.b = 1;
+                    } else colors.add(Vertex.WHITE);
+                }
                 case "vn" -> normals.add(vec(p,1).unit());
                 case "vt" -> uv.add(new double[]{Double.parseDouble(p[1]),Double.parseDouble(p[2])});
-                case "usemtl" -> { current=materials.get(p[1]); if(current==null) throw new IOException("Unknown OBJ material: "+p[1]); }
+                case "usemtl" -> { current=materials.get(rest(p,1)); if(current==null) throw new IOException("Unknown OBJ material: "+p[1]); }
                 case "f" -> {
                     if(p.length<4) throw new IOException("OBJ face needs at least three vertices");
                     if(THUMBNAIL.get()!=null && p.length>1025) throw new IOException("OBJ polygon exceeds thumbnail complexity limit");
                     List<Vertex> face=new ArrayList<>();
                     for(int i=1;i<p.length;i++) {
-                        String[] ref=p[i].split("/",-1); Vec pos=positions.get(index(ref[0],positions.size()));
-                        double[] tex=ref.length>1&&!ref[1].isEmpty()?uv.get(index(ref[1],uv.size())):new double[]{pos.x(),pos.z()};
+                        String[] ref=p[i].split("/",-1);
+                        int position = index(ref[0],positions.size());
+                        double[] tex=ref.length>1&&!ref[1].isEmpty()?uv.get(index(ref[1],uv.size())):new double[]{Double.NaN,Double.NaN};
                         Vec n=ref.length>2&&!ref[2].isEmpty()?normals.get(index(ref[2],normals.size())):null;
-                        face.add(new Vertex(pos,n,tex[0],tex[1]));
+                        face.add(new Vertex(positions.get(position),n,tex[0],tex[1],tex[0],tex[1],colors.get(position),1));
                     }
                     triangulate(model,face,current);
                 }
@@ -152,7 +177,7 @@ public final class Model3dLoader {
             previewCheck(0);
             String line=lines.next();
             String[] p=tokens(line); if(p.length<2) continue;
-            if(p[0].equals("newmtl")) { m=new Material(); materials.put(p[1],m); continue; }
+            if(p[0].equals("newmtl")) { m=new Material(); m.r=m.g=m.b=1; materials.put(rest(p,1),m); continue; }
             if(m==null) continue;
             switch(p[0]) {
                 case "Kd" -> { m.r=Double.parseDouble(p[1]); m.g=Double.parseDouble(p[2]); m.b=Double.parseDouble(p[3]); }
@@ -160,11 +185,27 @@ public final class Model3dLoader {
                 case "Ns" -> m.roughness=Math.sqrt(2/(Double.parseDouble(p[1])+2));
                 case "Pr" -> m.roughness=Double.parseDouble(p[1]);
                 case "Pm" -> m.metallic=Double.parseDouble(p[1]);
-                case "d", "Tr" -> { m.alpha=Double.parseDouble(p[1]); if(p[0].equals("Tr")) m.alpha=1-m.alpha; m.alphaMode="BLEND"; }
+                case "d", "Tr" -> { m.alpha=Double.parseDouble(p[1]); if(p[0].equals("Tr")) m.alpha=1-m.alpha; m.alphaMode=m.alpha<1?"BLEND":"OPAQUE"; }
                 case "map_Kd" -> {
-                    String name=line.trim().substring(6).split("#",2)[0].trim();
-                    if(name.startsWith("-")) throw new IOException("MTL map_Kd options are not supported; use a plain texture path");
-                    m.texture=image(file.getParent().resolve(name));
+                    int i = 1;
+                    double[] scale = {1,1,1}, offset = {0,0,0};
+                    while (i < p.length && p[i].startsWith("-")) {
+                        String option = p[i++];
+                        switch (option) {
+                            case "-clamp" -> m.wrapS = m.wrapT = p[i++].equalsIgnoreCase("on") ? 33071 : 10497;
+                            case "-s", "-o" -> {
+                                double[] values = option.equals("-s") ? scale : offset;
+                                for (int k=0; k<3 && i<p.length-1; k++) {
+                                    try { values[k] = Double.parseDouble(p[i]); i++; }
+                                    catch (NumberFormatException end) { break; }
+                                }
+                            }
+                            default -> throw new IOException("Unsupported map_Kd option: " + option);
+                        }
+                    }
+                    if (i >= p.length) throw new IOException("Missing map_Kd image path");
+                    m.uv = new UvTransform(0,scale[0],0,0,scale[1],offset[0],offset[1]);
+                    m.texture = image(resolve(file.toAbsolutePath().getParent(), rest(p,i)));
                 }
                 default -> { }
             }
@@ -192,12 +233,13 @@ public final class Model3dLoader {
         }
         model.vertexCount=model.triangles.size()*3; return model;
     }
-    private static Vertex stlVertex(Vec p) { return new Vertex(p,null,p.x(),p.z()); }
+    private static Vertex stlVertex(Vec p) { return new Vertex(p,null,Double.NaN,Double.NaN); }
 
     @SuppressWarnings("unchecked")
     private static final class Glb {
         final Map<String,Object> root; final byte[] bin; final Path base;
         final Model3d model=new Model3d(); final List<Material> materials=new ArrayList<>();
+        final Map<Integer, BufferedImage> images = new HashMap<>();
         Glb(byte[] data,Path base) throws IOException {
             this.base=base; ByteBuffer b=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
             if(data.length<20||b.getInt()!=0x46546c67||b.getInt()!=2||b.getInt()!=data.length) throw new IOException("Invalid GLB 2 header/length");
@@ -220,8 +262,28 @@ public final class Model3dLoader {
         double[] values(Map<String,Object> m,String key,double... fallback) {
             List<Number> a=(List<Number>)m.get(key); return a==null?fallback:a.stream().mapToDouble(Number::doubleValue).toArray();
         }
+        TextureMap texture(Map<String,Object> info) throws IOException {
+            if (info.isEmpty()) return null;
+            Map<String,Object> tex = item("textures", integer(info,"index",-1));
+            int source = integer(tex,"source",-1);
+            BufferedImage pixels = images.get(source);
+            if (pixels == null) {
+                var img = item("images",source);
+                pixels = image(img.containsKey("uri") ? uri((String)img.get("uri")) : view(integer(img,"bufferView",-1)));
+                images.put(source,pixels);
+            }
+            Map<String,Object> sampler = tex.containsKey("sampler") ? item("samplers",integer(tex,"sampler",-1)) : Map.of();
+            var transform = map(map(info,"extensions"),"KHR_texture_transform");
+            int set = integer(transform,"texCoord",integer(info,"texCoord",0));
+            if (set < 0 || set > 1) throw new IOException("Unsupported glTF texture coordinate set: " + set);
+            double[] scale = values(transform,"scale",1,1), offset = values(transform,"offset",0,0);
+            double angle = number(transform,"rotation",0), c = Math.cos(angle), s = Math.sin(angle);
+            UvTransform uv = new UvTransform(set,c*scale[0],-s*scale[1],s*scale[0],c*scale[1],offset[0],offset[1]);
+            return new TextureMap(pixels,integer(sampler,"wrapS",10497),integer(sampler,"wrapT",10497),uv);
+        }
+
         Model3d load() throws IOException {
-            for(Object ext:list("extensionsRequired")) if(!ext.equals("KHR_materials_unlit")) throw new IOException("Unsupported required glTF extension: "+ext);
+            for(Object ext:list("extensionsRequired")) if(!ext.equals("KHR_materials_unlit") && !ext.equals("KHR_texture_transform")) throw new IOException("Unsupported required glTF extension: "+ext);
             for(Object value:list("materials")) {
                 Map<String,Object> definition=(Map<String,Object>)value,pbr=map(definition,"pbrMetallicRoughness"); Material m=new Material();
                 double[] color=values(pbr,"baseColorFactor",1,1,1,1); m.r=color[0];m.g=color[1];m.b=color[2];m.alpha=color[3];
@@ -229,13 +291,21 @@ public final class Model3dLoader {
                 double[] e=values(definition,"emissiveFactor",0,0,0);m.emissive=new Vec(e[0],e[1],e[2]);
                 m.alphaMode=(String)definition.getOrDefault("alphaMode","OPAQUE"); m.alphaCutoff=number(definition,"alphaCutoff",.5);
                 m.doubleSided=Boolean.TRUE.equals(definition.get("doubleSided"));m.unlit=map(definition,"extensions").containsKey("KHR_materials_unlit");
-                Map<String,Object> info=map(pbr,"baseColorTexture");
-                if(!info.isEmpty()) {
-                    if(integer(info,"texCoord",0)!=0) throw new IOException("Only TEXCOORD_0 is supported");
-                    Map<String,Object> tex=item("textures",integer(info,"index",-1)); Map<String,Object> img=item("images",integer(tex,"source",-1));
-                    m.texture=image(img.containsKey("uri")?uri((String)img.get("uri")):view(integer(img,"bufferView",-1)));m.flipV=false;
-                    if(tex.containsKey("sampler")) { Map<String,Object> sampler=item("samplers",integer(tex,"sampler",-1));m.wrapS=integer(sampler,"wrapS",10497);m.wrapT=integer(sampler,"wrapT",10497); }
+                m.flipV = false;
+                m.linearColor = true;
+                TextureMap baseMap = texture(map(pbr,"baseColorTexture"));
+                if (baseMap != null) {
+                    m.texture = baseMap.image();
+                    m.wrapS = baseMap.wrapS();
+                    m.wrapT = baseMap.wrapT();
+                    m.uv = baseMap.uv();
                 }
+                m.metallicRoughnessMap = texture(map(pbr,"metallicRoughnessTexture"));
+                m.normalMap = texture(map(definition,"normalTexture"));
+                m.normalScale = number(map(definition,"normalTexture"),"scale",1);
+                m.emissiveMap = texture(map(definition,"emissiveTexture"));
+                m.occlusionMap = texture(map(definition,"occlusionTexture"));
+                m.occlusionStrength = number(map(definition,"occlusionTexture"),"strength",1);
                 materials.add(m);
             }
             if(!list("scenes").isEmpty()) {
@@ -293,11 +363,28 @@ public final class Model3dLoader {
                 Map<String,Object> p=(Map<String,Object>)value,a=map(p,"attributes");
                 if(p.containsKey("targets")) throw new IOException("Morph targets are not supported; export a static mesh");
                 double[][] positions=accessor(integer(a,"POSITION",-1),3),normals=a.containsKey("NORMAL")?accessor(integer(a,"NORMAL",-1),3):null,uv=a.containsKey("TEXCOORD_0")?accessor(integer(a,"TEXCOORD_0",-1),2):null;
-                Vertex[] vertices=new Vertex[positions.length];
-                for(int i=0;i<vertices.length;i++) vertices[i]=new Vertex(transform(matrix,positions[i]),normals==null?null:normal(matrix,normals[i]),uv==null?positions[i][0]:uv[i][0],uv==null?positions[i][2]:uv[i][1]);
+                double[][] uv1 = a.containsKey("TEXCOORD_1") ? accessor(integer(a,"TEXCOORD_1",-1),2) : null;
+                double[][] colors = null;
+                if (a.containsKey("COLOR_0")) {
+                    int color = integer(a,"COLOR_0",-1);
+                    colors = accessor(color, "VEC4".equals(item("accessors",color).get("type")) ? 4 : 3);
+                }
+                Vertex[] vertices = new Vertex[positions.length];
+                for (int i=0; i<vertices.length; i++) {
+                    double u = uv == null ? Double.NaN : uv[i][0], v = uv == null ? Double.NaN : uv[i][1];
+                    Vec color = colors == null ? Vertex.WHITE : new Vec(colors[i][0],colors[i][1],colors[i][2]);
+                    vertices[i] = new Vertex(transform(matrix,positions[i]),normals == null ? null : normal(matrix,normals[i]),
+                            u,v,uv1 == null ? u : uv1[i][0],uv1 == null ? v : uv1[i][1],
+                            color,colors != null && colors[i].length == 4 ? colors[i][3] : 1);
+                }
                 double[][] refs=p.containsKey("indices")?accessor(integer(p,"indices",-1),1):null;int count=refs==null?vertices.length:refs.length;
                 int[] indices=new int[count];for(int i=0;i<count;i++) { double ref=refs==null?i:refs[i][0];if(ref<0||ref>=vertices.length||ref!=Math.floor(ref)) throw new IOException("Invalid mesh index");indices[i]=(int)ref; }
                 Material material=p.containsKey("material")?materials.get(integer(p,"material",-1)):new Material();
+                if (!p.containsKey("material")) {
+                    material.r = material.g = material.b = 1;
+                    material.flipV = false;
+                    material.linearColor = true;
+                }
                 int mode=integer(p,"mode",4); if(mode<4||mode>6) throw new IOException("Only triangle GLB primitives are supported");
                 if(mode==4 && count%3!=0) throw new IOException("Incomplete triangle indices");
                 previewTriangles(mode == 4 ? count / 3 : Math.max(0, count - 2));

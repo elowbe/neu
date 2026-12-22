@@ -21,9 +21,18 @@ public final class BuildProfile {
 	private final EnumSet<BuildTarget> targets;
 	private final boolean targetsConfigured;
 	private final BuildSettings settings;
+	private final ModelBuildOptions models;
+
+	public ModelBuildOptions models() { return models; }
 
 	public BuildProfile(String appName, String iconPath, EnumSet<BuildTarget> targets, boolean targetsConfigured,
 			BuildSettings settings) {
+		this(appName, iconPath, targets, targetsConfigured, settings, ModelBuildOptions.DEFAULT);
+	}
+
+	public BuildProfile(String appName, String iconPath, EnumSet<BuildTarget> targets, boolean targetsConfigured,
+			BuildSettings settings, ModelBuildOptions models) {
+		this.models = models;
 		this.appName = appName == null ? "" : appName.trim();
 		this.iconPath = iconPath == null ? "" : iconPath.trim();
 		this.targets = targets == null || targets.isEmpty() ? EnumSet.noneOf(BuildTarget.class)
@@ -60,7 +69,8 @@ public final class BuildProfile {
 			}
 		}
 		return new BuildProfile(build.optString("app_name", ""), build.optString("icon_path", ""), targets,
-				storedTargets != null, BuildSettings.fromJSON(build.optJSONObject("packaging")));
+				storedTargets != null, BuildSettings.fromJSON(build.optJSONObject("packaging")),
+				ModelBuildOptions.fromJSON(build.optJSONObject("models")));
 	}
 
 	public JSONObject toJSON() {
@@ -76,6 +86,7 @@ public final class BuildProfile {
 			build.put("targets", storedTargets);
 		}
 		build.put("packaging", settings.toJSON());
+		build.put("models", models.toJSON());
 		return build;
 	}
 
@@ -89,7 +100,7 @@ public final class BuildProfile {
 	}
 
 	public BuildProfile withSettings(BuildSettings newSettings) {
-		return new BuildProfile(appName, iconPath, targets, targetsConfigured, newSettings);
+		return new BuildProfile(appName, iconPath, targets, targetsConfigured, newSettings, models);
 	}
 
 	public BuildRequest toBuildRequest(String fallbackName) {
@@ -113,13 +124,13 @@ public final class BuildProfile {
 	}
 
 	public BuildProfile copy() {
-		return new BuildProfile(appName, iconPath, targets, targetsConfigured, settings);
+		return new BuildProfile(appName, iconPath, targets, targetsConfigured, settings, models);
 	}
 
 	public long fingerprint() {
 		long hash = 0xcbf29ce484222325L;
 		StringBuilder state = new StringBuilder();
-		state.append(appName).append('\0').append(iconPath).append('\0').append(targetsConfigured).append('\0');
+		state.append(models).append(appName).append('\0').append(iconPath).append('\0').append(targetsConfigured).append('\0');
 		for (BuildTarget target : BuildTarget.values()) {
 			state.append(targets.contains(target)).append('\0');
 		}

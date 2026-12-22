@@ -26,7 +26,7 @@ public final class ModelStorage {
 	private static final String DRIVE_FOLDER = "Neu Models";
 	/** Weight folders that move with the setting, relative to the storage root. */
 	private static final List<String> WEIGHTS = List.of("system-one/huggingface", "marigold/huggingface",
-			"huggingface", "torch", "openpose");
+			"huggingface", "torch", "openpose", "model-modules");
 
 	private static volatile String moveStatus = "";
 	private static volatile boolean moving;
@@ -134,6 +134,7 @@ public final class ModelStorage {
 	 * interrupted move leaves everything usable where it was.
 	 */
 	public static synchronized void relocate(Path target, boolean moveExisting) throws IOException {
+		com.loom.modelmodules.ModelRuntime.beforeMove();
 		moving = true;
 		try {
 			Path destination = target == null ? defaultRoot() : target.toAbsolutePath().normalize();

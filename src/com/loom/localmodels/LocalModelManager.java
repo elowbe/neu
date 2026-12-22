@@ -736,6 +736,15 @@ public final class LocalModelManager {
 
 	// ---- Models Neu holds itself ----
 
+	public void modelModuleFailure(String name) {
+		record(name + " stopped. See the model node's error output.");
+	}
+
+	public void refreshModelFolders() {
+		held.rescan();
+		refreshInBackground();
+	}
+
 	public void register(HeldModel model) {
 		held.register(model);
 		synchronized (usageLock) {

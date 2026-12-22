@@ -43,6 +43,13 @@ public class ImageDisplayFrame extends JFrame implements KeyListener, ValuableDi
 	String prompt;
 	public static ImageCapture callback;
 
+	/** Dispatch before constructing a JFrame, even when the host is running headlessly. */
+	public static void showImage(BufferedImage image) {
+		ImageCapture host = callback;
+		if (host != null) host.capture(image);
+		else new ImageDisplayFrame(image);
+	}
+
 	public ImageDisplayFrame(String prompt, BufferedImage image) {
 		this.image = image;
 		this.prompt = prompt;

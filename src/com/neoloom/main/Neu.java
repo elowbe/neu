@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import javax.imageio.ImageIO;
+import com.neoloom.gui.ModelModuleEditor;
 import com.neoloom.gui.NeuFileChooser;
 import com.neoloom.gui.NeuModal;
 import com.neoloom.update.NeuUpdates;
@@ -74,6 +75,7 @@ import com.jinteractive.media.Video;
 import com.loom.Audio;
 import com.loom.FileLoader;
 import com.loom.ImageComparison;
+import com.loom.gui.ModalInput;
 import com.loom.ImageDisplayFrame;
 import com.loom.LoomRuntime;
 import com.loom.LoomSettings;
@@ -310,6 +312,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 	public void init() {
 		initializeCameras();
 		initializeFileCallbacks();
+		com.loom.modelmodules.ModelReview.install(this);
 		if (UiCameraNode.GRAPHICS_PANEL == null) {
 			UiCameraNode.GRAPHICS_PANEL = this;
 		}
@@ -591,7 +594,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 					opts.addAll(List.of("", "Run Project", "Build Project...", "Project Settings...", "Libraries...",
 							"Toggle Project Panel", "", "Close Project"));
 				}
-				opts.addAll(List.of("", "Open Standard Library Folder"));
+				opts.addAll(List.of("", "Model Modules...", "Open Standard Library Folder"));
 				options = opts;
 			}
 		};
@@ -623,6 +626,9 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 				break;
 			case "close project":
 				closeProject();
+				break;
+			case "model modules...":
+				ModelModuleEditor.open(this, mainNodeGraph);
 				break;
 			case "open standard library folder":
 				FileBrowser.openFolder(StandardLibrary.root());
@@ -2219,10 +2225,11 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			try {
 				String content = FileLoader.loadExternalFile(file.getAbsolutePath());
 				synchronized (toolGraphCache) {
-					graph = toolGraphCache.get(content);
+					String cacheKey = file.getAbsolutePath() + "\n" + content;
+					graph = toolGraphCache.get(cacheKey);
 					if (graph == null) {
 						graph = Graph.fromJSON(new JSONObject(content));
-						toolGraphCache.put(content, graph);
+						toolGraphCache.put(cacheKey, graph);
 					} else {
 						graph.reset();
 					}
@@ -2239,6 +2246,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			final Graph finalGraph = graph;
 			// A tool from a project keeps using that project's res/, open in the editor or not.
 			File projectRoot = NeuProject.findProjectRoot(file);
+			NeuGraph.toolScope(projectRoot, file).bind(graph);
 			java.nio.file.Path resources = projectRoot == null ? null
 					: new File(projectRoot, NeuProject.RES_DIR).toPath();
 			new Thread(() -> {
@@ -2592,6 +2600,8 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 				() -> buildGraph());
 		spotlight.addSystemCommand("New Project", "Create a Neu project with src/, lib/, bin/ and git",
 				() -> newProject());
+		spotlight.addSystemCommand("Model Modules", "Create, import and test standalone inference modules",
+				() -> ModelModuleEditor.open(this, mainNodeGraph));
 		spotlight.addSystemCommand("Open Project", "Open a Neu project folder", () -> openProjectDialog());
 		if (project != null) {
 			spotlight.addSystemCommand("Run Project", "Run the project's main.neu", () -> runProject());
@@ -2890,14 +2900,17 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 	}
 
 	public void importModule(String file, Vector2D position) {
-		String moduleText = FileLoader.loadExternalFile(file);
+		importModuleAt(new File(file), position.add(new Vector2D(Math.random() * 100 - 50, Math.random() * 100 - 50)));
+	}
+
+	private void importModuleAt(File file, Vector2D position) {
+		String moduleText = FileLoader.loadExternalFile(file.getAbsolutePath());
 		JSONObject obj = new JSONObject(moduleText);
 		mainNodeGraph.createHistoricRecord(true);
 		ModuleNode mod = new ModuleNode(mainNodeGraph.graph, obj, moduleText);
-		mod.properties.put("title", new File(file).getName());
-		mod.properties.put("origin", new File(file).getAbsolutePath());
-		NeuNode node = new NeuNode(Neu.this, mainNodeGraph,
-				position.add(new Vector2D(Math.random() * 100 - 50, Math.random() * 100 - 50)), mod);
+		mod.properties.put("title", file.getName());
+		mod.properties.put("origin", file.getAbsolutePath());
+		new NeuNode(Neu.this, mainNodeGraph, position, mod);
 	}
 
 	/**
@@ -3395,58 +3408,23 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		selectionBox.bounds.size = selectBoxEnd.sub(selectBoxStart).abs();
 	}
 
-	// GraphicsPanel normally broadcasts mouse events. A full-screen dialog must
-	// also shield editors that handle clicks by coordinates alone.
-	private Display modalTarget() {
-		var displays = getDisplays();
-		for (int i = displays.size() - 1; i >= 0; i--) {
-			Display display = displays.get(i);
-			if (display.isDestroyed())
-				continue;
-			if (display instanceof NeuModal || display instanceof clovis.GuidedTutorialDisplay
-					|| (display instanceof clovis.TutorialsDisplay && display.isHovered()))
-				return display;
-			if (display instanceof NeoFileDialogDisplay picker && picker.isShowing())
-				return picker.explorer().isHovered() ? picker.explorer() : picker;
-		}
-		return null;
-	}
+	private final ModalInput modals = new ModalInput(this, display -> display instanceof NeuModal
+			|| display instanceof ModelModuleEditor || display instanceof clovis.GuidedTutorialDisplay
+			|| (display instanceof clovis.TutorialsDisplay && display.isHovered()));
 
-	// Escape may destroy a picker on key-down. Its release still belongs to that picker.
-	private boolean modalEscape;
 	@Override
 	protected void processKeyEvent(KeyEvent event) {
-		if (event.getKeyCode() == KeyEvent.VK_ESCAPE) {
-			if (event.getID() == KeyEvent.KEY_PRESSED)
-				modalEscape = modalTarget() != null;
-			else if (event.getID() == KeyEvent.KEY_RELEASED && modalEscape) {
-				modalEscape = false;
-				event.consume();
-				return;
-			}
-		}
-		super.processKeyEvent(event);
+		if (!modals.consumeRelease(event)) super.processKeyEvent(event);
 	}
-
-	private ButtonType modalPress;
 
 	@Override
 	public void onScroll(int amount, boolean horizontal, boolean control) {
-		Display modal = modalTarget();
-		if (modal == null)
-			super.onScroll(amount, horizontal, control);
-		else if (!horizontal)
-			modal.scroll(modal.getCamera().getWorldMouse(), amount);
+		if (!modals.scroll(amount, horizontal)) super.onScroll(amount, horizontal, control);
 	}
 
+	@Override
 	public void onMouseUp(ButtonType button) {
-		Display modal = modalTarget();
-		if (modal != null || modalPress == button) {
-			modalPress = null;
-			if (modal != null)
-				modal.mouseUp(modal.getCamera().getWorldMouse().clone(), button);
-			return;
-		}
+		if (modals.mouseUp(button)) return;
 		if (button == ButtonType.LEFT) {
 			handleLeftMouseUp();
 		}
@@ -3455,12 +3433,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 
 	@Override
 	public void onMouseDown(ButtonType button) {
-		Display modal = modalTarget();
-		if (modal != null) {
-			modalPress = button;
-			modal.mouseDown(modal.getCamera().getWorldMouse(), button);
-			return;
-		}
+		if (modals.mouseDown(button)) return;
 		// Sample the hover target before dispatching: the click itself can switch tabs
 		// or hide/destroy the widget under the cursor, which clears the hover and would
 		// otherwise read as a click on empty canvas.
@@ -4656,6 +4629,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			alert("A build is already running.");
 			return;
 		}
+		var reviewer = NeuGraph.toolScope(project.root(), project.mainFile()).reviewer();
 		new Thread(() -> {
 			NeoStatusDisplay status = null;
 			try {
@@ -4669,7 +4643,8 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 				status.setMessage("Creating executable JAR from " + project.main());
 				Path jar = bin.resolve(outputName + ".jar");
 				// The project's res/ goes inside the JAR, so res/<file> works in every build target.
-				GraphRuntimeJarBuilder.build(graphContent, jar, project.resDir().toPath());
+				GraphRuntimeJarBuilder.build(graphContent, jar, project.resDir().toPath(), profile.models(),
+						request.targets(), reviewer, status::setMessage);
 				status.setProgress(0.4f);
 
 				boolean container = request.targets().contains(NativeBuildService.BuildTarget.CONTAINER);
@@ -4831,6 +4806,15 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			@Override
 			public boolean addResourceNode(File file, String resourcePath) {
 				return neu.addResourceNode(file, resourcePath);
+			}
+
+			@Override
+			public boolean addModuleNode(File file) {
+				if (mainNodeGraph == null || mainNodeGraph.graph == null) {
+					return false;
+				}
+				neu.importModuleAt(file, cameras.get(0).getWorldMouse());
+				return true;
 			}
 
 			@Override
@@ -5012,6 +4996,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			alert("A build is already running.");
 			return;
 		}
+		var reviewer = graphBeingBuilt.modelScope().reviewer();
 		new Thread(() -> {
 			NeoStatusDisplay status = null;
 			try {
@@ -5025,8 +5010,9 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 				status.setProgress(0);
 				status.setProgress(0.15f);
 				status.setMessage("Creating executable JAR");
-				buildGraphToExecutable(outputName, buildsDir.toString(), graphContent);
 				Path jar = buildsDir.resolve(outputName + ".jar");
+				GraphRuntimeJarBuilder.build(graphContent, jar, null, profile.models(), request.targets(),
+						reviewer, status::setMessage);
 				status.setProgress(0.45f);
 
 				NeoStatusDisplay buildStatus = status;
@@ -5123,12 +5109,10 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		if (mainNodeGraph == null || mainNodeGraph.graph == null) {
 			throw new IOException("No graph is available to build");
 		}
-		buildGraphToExecutable(outputName, outputDir, mainNodeGraph.graph.toJSON().toString(4));
-	}
-
-	private void buildGraphToExecutable(String outputName, String outputDir, String graphContent) throws IOException {
 		Path outputJarPath = Paths.get(outputDir).resolve(outputName + ".jar");
-		GraphRuntimeJarBuilder.build(graphContent, outputJarPath);
+		GraphRuntimeJarBuilder.build(mainNodeGraph.graph.toJSON().toString(4), outputJarPath, null,
+				mainNodeGraph.getBuildProfile().models(), java.util.Set.of(NativeBuildService.BuildTarget.JAR),
+				mainNodeGraph.modelScope().reviewer(), Console::log);
 		Console.log("Built executable: " + outputJarPath.toAbsolutePath());
 	}
 

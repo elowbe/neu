@@ -263,8 +263,9 @@ public final class NeuModal extends Display {
 	}
 
 	private synchronized boolean key(KeyEvent e) {
-		if (isDestroyed() || (getFocused() instanceof NeuModal other && other != this)
-				|| getFocused() instanceof com.jinteractive.gui.neo.NeoFileExplorerDisplay)
+		Display focused = getFocused();
+		if (isDestroyed() || (focused != null && focused != this && focused.elevation >= elevation)
+				|| focused instanceof com.jinteractive.gui.neo.NeoFileExplorerDisplay)
 			return false;
 		if (e.getID() == KeyEvent.KEY_PRESSED) {
 			switch (e.getKeyCode()) {
@@ -321,7 +322,7 @@ public final class NeuModal extends Display {
 				.replace("\n", "");
 	}
 
-	private static final class Field {
+	static final class Field {
 		final String label;
 		final boolean multi;
 		final Rectangle box = new Rectangle();
@@ -329,7 +330,8 @@ public final class NeuModal extends Display {
 		int caret, anchor, first, maxFirst, offset;
 		boolean reveal = true, secret;
 		List<Integer> starts = List.of(0);
-		FontMetrics fm;
+		FontMetrics fm, wrappedFont;
+		int wrappedWidth;
 
 		Field(String label, String text, boolean multi) {
 			this.label = label;
@@ -353,7 +355,11 @@ public final class NeuModal extends Display {
 			NeuUI.input(g, box, focused ? 1f : 0f, false);
 			g.setFont(NeuUI.bodyFont());
 			fm = g.getFontMetrics();
-			starts = multi ? wrap(text, fm, width - 26) : List.of(0);
+			if (multi && (wrappedWidth != width || wrappedFont != fm)) {
+				wrappedWidth = width;
+				wrappedFont = fm;
+				starts = wrap(text, fm, width - 26);
+			}
 			int row = row(), count = Math.max(1, (box.height - 10) / LINE);
 			maxFirst = Math.max(0, starts.size() - count);
 			String shown = secret ? "•".repeat(text.length()) : text;

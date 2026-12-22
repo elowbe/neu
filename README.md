@@ -32,6 +32,14 @@ java -jar target/neu.jar
 
 For a larger program, choose **Project → New Project**. Neu creates `project.json`, an entry graph at `src/main.neu`, `lib/` for modules, `res/` for resources and `bin/` for builds. **Project → Run Project** runs the entry graph. **Project → Build Project** creates an application. Test exported graphs with the tools and native libraries their nodes use.
 
+## Model modules
+
+Use **Project → Model Modules** to create, import and test a self-contained inference module, or give the agent a public GitHub link and a sample task. Each generated `.neu` file embeds the adapter and setup instructions. In projects, modules go under `src/ai/`. Try the [Iris classifier](examples/iris.neu) or see the [authoring and verification guide](src/com/loom/modelmodules/README.md) for Python setup, dependency locks, local models and headless use.
+
+Neu automatically sends new model code and its manifest to your selected AI model for review. Approved versions run without a click. Open **Settings → General → Code Execution** to ask first, restrict review to Neu’s built-in local model, manage remembered approvals or block model execution.
+
+For exports, open **Build → Model Security**. Neu reviews embedded modules at build time by default. Select **Bundle dependencies** and **Bundle model weights** for offline setup on the build machine’s OS and architecture. See [exporting model apps](src/com/loom/modelmodules/README.md#exporting-model-apps) for prerequisites, approval modes and container support.
+
 ## Testing
 
 | Command | What it checks |

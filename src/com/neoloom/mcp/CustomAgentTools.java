@@ -18,6 +18,7 @@ import com.loom.graph.Graph;
 import com.loom.graph.Node;
 import com.loom.graph.nodes.ModuleInputNode;
 import com.loom.graph.nodes.ModuleOutputNode;
+import com.neoloom.main.NeuGraph;
 import com.neoloom.mcp.McpServer.CallContext;
 import com.neoloom.mcp.McpServer.Tool;
 import com.neoloom.mcp.McpServer.ToolResult;
@@ -188,6 +189,7 @@ final class CustomAgentTools {
 		}
 
 		File projectRoot = NeuProject.findProjectRoot(file);
+		NeuGraph.toolScope(projectRoot, file).bind(loom);
 		Path resources = projectRoot == null ? null : new File(projectRoot, NeuProject.RES_DIR).toPath();
 		long start = System.currentTimeMillis();
 		Thread runner = new Thread(() -> ProjectResources.runWithRoot(resources, loom::execute),

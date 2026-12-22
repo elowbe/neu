@@ -80,6 +80,12 @@ public final class GraphRuntimeJarBuilder {
 	 * them as {@code res/<file>} when the JAR runs. Null or missing means none.
 	 */
 	public static void build(String graphContent, Path outputJar, Path resourcesFolder) throws IOException {
+		build(graphContent, outputJar, resourcesFolder, ModelBuildOptions.ASK, Set.of(), null, ignored -> {});
+	}
+
+	public static void build(String graphContent, Path outputJar, Path resourcesFolder, ModelBuildOptions options,
+			Set<NativeBuildService.BuildTarget> targets, com.loom.modelmodules.ModelTrust.Reviewer reviewer,
+			java.util.function.Consumer<String> progress) throws IOException {
 		if (graphContent == null || graphContent.isBlank()) {
 			throw new IOException("The graph to build is empty");
 		}
@@ -94,6 +100,7 @@ public final class GraphRuntimeJarBuilder {
 		try {
 			try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(partial), manifest())) {
 				Writer writer = new Writer(jar);
+				new ModelAppBuilder(jar, progress).write(graphContent, options, targets, reviewer);
 				writer.writeResources(resourcesFolder);
 				writer.writeAll(graphContent);
 			}

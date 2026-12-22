@@ -13,6 +13,8 @@ import com.jinteractive.math.Vector2D;
 import com.loom.graph.Attribute;
 import com.loom.graph.Graph;
 import com.loom.graph.Node;
+import com.loom.modelmodules.ModelTrust;
+import com.neoloom.mcp.ModelCodeReviewer;
 
 public class NeuGraph extends NodeGraph {
 	private static int ports;
@@ -82,6 +84,27 @@ public class NeuGraph extends NodeGraph {
 		return document;
 	}
 
+	private final String unsavedId = java.util.UUID.randomUUID().toString();
+	public volatile ModelTrust.Reviewer activeReviewer;
+
+	/** Capture this tab before starting work. A tab switch must never lend another project its trust. */
+	public ModelTrust.Scope modelScope() {
+		var project = file == null ? null : Submodules.projectOf(this);
+		return modelScope(project == null ? null : project.root(),
+				file == null ? unsavedId : file.toPath().toAbsolutePath().normalize().toString(), activeReviewer);
+	}
+
+	public static ModelTrust.Scope toolScope(File projectRoot, File file) {
+		return modelScope(projectRoot, file.toPath().toAbsolutePath().normalize().toString(), null);
+	}
+
+	private static ModelTrust.Scope modelScope(File projectRoot, String graphId, ModelTrust.Reviewer reviewer) {
+		var chat = Neu.aiChatDisplay;
+		if (reviewer == null && chat != null)
+			reviewer = ModelCodeReviewer.forModel(chat.getSelectedModel(), chat.getSelectedClaudeConfigDir());
+		return ModelTrust.scope(projectRoot == null ? null : projectRoot.toPath(), graphId, reviewer);
+	}
+
 	public void execute() {
 		if (graph == null)
 			return;
@@ -89,6 +112,7 @@ public class NeuGraph extends NodeGraph {
 			return;
 		}
 		graph.reset();
+		modelScope().bind(graph);
 		setNodeQuickInputs();
 		Thread runner = new Thread(graph::execute, "Neu graph");
 		executionThread = runner;
@@ -106,6 +130,7 @@ public class NeuGraph extends NodeGraph {
 		if (graph == null) return;
 		if (graph.isRunning) graph.stop();
 		graph.reset();
+		modelScope().bind(graph);
 		setNodeQuickInputs();
 		graph.execute();
 	}

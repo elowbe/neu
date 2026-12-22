@@ -31,6 +31,7 @@ import com.jinteractive.gui.neo.NeoFileExplorerDisplay;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.math.Vector2D;
 import com.neoloom.main.BuildProfile;
+import com.neoloom.main.ModelBuildOptions;
 import com.neoloom.main.JarWrapperUtil;
 import com.neoloom.main.NativeBuildService;
 import com.neoloom.main.NativeBuildService.BuildTarget;
@@ -73,6 +74,11 @@ public final class BuildDisplay extends Display implements KeyListener, FileDrop
 	/** Set when building a whole project; settings then live in project.json and output goes to bin/. */
 	private final NeuProject project;
 	private final BuildProfile profile;
+	private ModelBuildOptions models;
+	private boolean modelPage;
+	private final Rectangle modelBounds = new Rectangle();
+	private final Rectangle[] modelRows = {new Rectangle(), new Rectangle(), new Rectangle(),
+			new Rectangle(), new Rectangle(), new Rectangle()};
 	private final Consumer<BuildProfile> callback;
 	private final Editor appName;
 	private final List<BuildTarget> visibleTargets = new ArrayList<>();
@@ -132,6 +138,7 @@ public final class BuildDisplay extends Display implements KeyListener, FileDrop
 		this.project = project;
 		this.profile = profile == null ? BuildProfile.defaults() : profile.copy();
 		this.callback = callback;
+		this.models = this.profile.models();
 		this.appName = new Editor(this.profile.resolvedAppName(defaultName), "Application name");
 		this.iconPath = this.profile.iconPath();
 		focusable = true;
@@ -221,6 +228,10 @@ public final class BuildDisplay extends Display implements KeyListener, FileDrop
 			NeuUI.enterWindow(g2d, this, WIDTH, HEIGHT, eased);
 			NeuUI.shell(g2d, WIDTH, HEIGHT);
 			drawTitleBar(g2d);
+			if (modelPage) {
+				drawModelPage(g2d);
+				return;
+			}
 			drawIdentityCard(g2d);
 			drawTargetsCard(g2d);
 			drawDocumentDetails(g2d);
@@ -344,6 +355,58 @@ public final class BuildDisplay extends Display implements KeyListener, FileDrop
 		}
 	}
 
+	private boolean reviewRequired() {
+		return models.developerApproved() || models.dependencies() || models.weights();
+	}
+
+	private void drawModelPage(Graphics2D g) {
+		drawCard(g, new Rectangle(PADDING, CARD_TOP, WIDTH - 2 * PADDING, 484));
+		int x = PADDING + 22;
+		drawCardTitle(g, "Model Security", "Applies to embedded model modules. Each build checks the exact code and dependency manifest.", x, 116);
+		modelRow(g, 0, "Review at build time", reviewRequired()
+				? "Required for developer approval and bundled files. Neu asks you when the agent cannot approve."
+				: "Review every model before export using your Code Execution settings.", models.review(), !reviewRequired());
+		modelRow(g, 1, "Developer-approved execution", "Users run the reviewed release without prompts. Python runs with their account permissions.",
+				models.developerApproved(), true);
+		modelRow(g, 2, "Require user approval", "Ask inside the app before running model code. Headless apps need an explicit approval key.",
+				!models.developerApproved(), true);
+		modelRow(g, 3, "Bundle dependencies", "Include Python and pinned wheels for this OS and architecture. Requires uv on the build machine.",
+				models.dependencies(), true);
+		modelRow(g, 4, "Bundle model weights", "Include verified files for every variant. Check redistribution rights and available disk space.",
+				models.weights(), true);
+		modelRow(g, 5, "Download on first use", "Fetch missing weights in the app and reuse verified files on later runs.", !models.weights(), true);
+		g.setColor(NeuUI.INFO);
+		g.setFont(NeuUI.smallFont());
+		g.drawString(models.dependencies() ? (models.weights() ? "Offline setup includes Python, dependencies and model weights."
+				: "Python is included. The first run may need a network connection.")
+				: "Users need compatible Python installed. Select both bundle options for offline setup.", x, 547);
+		NeuUI.divider(g, 0, HEIGHT - FOOTER_HEIGHT, WIDTH);
+		modelBounds.setBounds(WIDTH - PADDING - 160, HEIGHT - (FOOTER_HEIGHT + 36) / 2, 160, 36);
+		drawButton(g, modelBounds, "Back to build", true, true);
+	}
+
+	private void modelRow(Graphics2D g, int index, String title, String help, boolean selected, boolean enabled) {
+		Rectangle row = modelRows[index];
+		row.setBounds(PADDING + 20, 152 + index * 62, WIDTH - 2 * PADDING - 40, 56);
+		if (enabled) registerButton(row);
+		drawCheckbox(g, new Rectangle(row.x, row.y + 16, 20, 20), selected, enabled, selected ? 1 : 0,
+				enabled ? hover(title, row) : 0);
+		drawFieldLabel(g, title, help, row.x + 35, row.y + 20);
+	}
+
+	private void selectModelOption(int index) {
+		boolean review = models.review(), developer = models.developerApproved();
+		boolean dependencies = models.dependencies(), weights = models.weights();
+		switch (index) {
+		case 0 -> { if (!reviewRequired()) review = !review; }
+		case 1, 2 -> developer = index == 1;
+		case 3 -> dependencies = !dependencies;
+		case 4, 5 -> weights = index == 4;
+		default -> throw new IllegalArgumentException();
+		}
+		models = new ModelBuildOptions(review, developer, dependencies, weights);
+	}
+
 	private void drawFooter(Graphics2D g2d) {
 		int top = HEIGHT - FOOTER_HEIGHT;
 		NeuUI.divider(g2d, 0, top, WIDTH);
@@ -354,13 +417,11 @@ public final class BuildDisplay extends Display implements KeyListener, FileDrop
 		refreshBounds.setBounds(cancelBounds.x - 146, buttonY, 136, 36);
 		settingsBounds.setBounds(refreshBounds.x - 150, buttonY, 140, 36);
 
-		int centerY = top + FOOTER_HEIGHT / 2;
-		if (capabilityWorker != null && !capabilityWorker.isDone()) {
-			NeuUI.spinner(g2d, PADDING + 7, centerY, 7);
-		} else {
-			int x = NeuUI.hint(g2d, PADDING, centerY, "Enter", "Build");
-			NeuUI.hint(g2d, x, centerY, "Esc", "Cancel");
-		}
+		modelBounds.setBounds(PADDING, buttonY, 156, 36);
+		drawButton(g2d, modelBounds, "Model Security", false, true);
+		g2d.setColor(MUTED);
+		g2d.setFont(NeuUI.smallFont());
+		g2d.drawString(models.developerApproved() ? "Developer approved" : "Ask users", PADDING + 168, buttonY + 23);
 		drawButton(g2d, settingsBounds, "Build Settings", false, true);
 		drawButton(g2d, refreshBounds, "Refresh Tools", false, capabilityWorker == null || capabilityWorker.isDone());
 		drawButton(g2d, cancelBounds, "Cancel", false, true);
@@ -638,7 +699,7 @@ public final class BuildDisplay extends Display implements KeyListener, FileDrop
 
 	@Override
 	public boolean onFilesDropped(List<File> files) {
-		if (files == null || files.isEmpty() || !iconDropBounds.contains(localMouse())) {
+		if (modelPage || files == null || files.isEmpty() || !iconDropBounds.contains(localMouse())) {
 			return false;
 		}
 		for (File file : files) {
@@ -676,7 +737,7 @@ public final class BuildDisplay extends Display implements KeyListener, FileDrop
 				targets.add(target);
 			}
 		}
-		return new BuildProfile(appName.value, iconPath, targets, true, profile.settings());
+		return new BuildProfile(appName.value, iconPath, targets, true, profile.settings(), models);
 	}
 
 	private void openBuildSettings() {
@@ -802,8 +863,19 @@ public final class BuildDisplay extends Display implements KeyListener, FileDrop
 			return;
 		}
 		Vector2D local = mouse.sub(bounds.position);
-		if (closeBounds.contains(local.x, local.y) || cancelBounds.contains(local.x, local.y)) {
+		if (closeBounds.contains(local.x, local.y) || !modelPage && cancelBounds.contains(local.x, local.y)) {
 			destroy();
+			return;
+		}
+		if (modelBounds.contains(local.x, local.y)) {
+			activeEditor = null;
+			draggingSelection = false;
+			modelPage = !modelPage;
+			return;
+		}
+		if (modelPage) {
+			for (int i = 0; i < modelRows.length; i++)
+				if (modelRows[i].contains(local.x, local.y)) selectModelOption(i);
 			return;
 		}
 		if (appNameBounds.contains(local.x, local.y)) {
@@ -861,6 +933,10 @@ public final class BuildDisplay extends Display implements KeyListener, FileDrop
 	@Override
 	public void keyPressed(KeyEvent event) {
 		if (!isFocused() || motion.isClosing()) {
+			return;
+		}
+		if (modelPage) {
+			if (event.getKeyCode() == KeyEvent.VK_ESCAPE || event.getKeyCode() == KeyEvent.VK_ENTER) modelPage = false;
 			return;
 		}
 		if (event.getKeyCode() == KeyEvent.VK_ESCAPE) {

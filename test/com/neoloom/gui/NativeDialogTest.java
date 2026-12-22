@@ -12,10 +12,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.jinteractive.gui.Display;
+import com.jinteractive.gui.neo.ChatlogDisplay;
 import com.jinteractive.gui.neo.HostDialogs;
 import com.jinteractive.gui.neo.NeoFileExplorerDisplay;
 import com.jinteractive.main.AppDirs;
 import com.jinteractive.main.Camera;
+import com.loom.ImageComparison;
+import com.loom.ImageDisplayFrame;
 import com.neoloom.main.Neu;
 
 /** Exercises the same key dispatch as the editor without starting the graph or update services. */
@@ -87,6 +90,46 @@ public final class NativeDialogTest {
 				"Graph workers must open dialogs on the event thread");
 		EventQueue.invokeAndWait(() -> check(HostDialogs.<Boolean>await(done ->
 				EventQueue.invokeLater(() -> done.accept(true))), "Event thread must process dialog responses"));
+		ChatlogDisplay chat = new ChatlogDisplay(panel, "Agent", 300, 700, NeuUI.bodyFont());
+		try {
+			chat.takeFocus();
+			var attach = ChatlogDisplay.class.getDeclaredMethod("openFileChooser");
+			attach.setAccessible(true);
+			attach.invoke(chat);
+			EventQueue.invokeAndWait(() -> {});
+			((NeoFileExplorerDisplay) Display.getFocused()).setDirectory(dir);
+			panel.press(KeyEvent.VK_A, KeyEvent.CTRL_DOWN_MASK);
+			panel.press(KeyEvent.VK_ENTER, 0);
+			check(chat.getDraftAttachments().size() == 3 && chat.isFocused(), "Chat attachments use the Neu picker");
+
+			var active = ChatlogDisplay.class.getDeclaredField("active");
+			active.setAccessible(true);
+			var save = ChatlogDisplay.class.getDeclaredMethod("exportSession", active.getType());
+			save.setAccessible(true);
+			save.invoke(chat, active.get(chat));
+			EventQueue.invokeAndWait(() -> {});
+			File markdown = new File(dir, "export.md");
+			((NeoFileExplorerDisplay) Display.getFocused()).setValue(markdown);
+			panel.press(KeyEvent.VK_ENTER, 0);
+			check(markdown.isFile() && chat.isFocused(), "Chat export returns to the chat after saving");
+		} finally {
+			chat.destroy();
+		}
+		var imageHost = ImageDisplayFrame.callback;
+		var comparisonHost = ImageComparison.callback;
+		try {
+			List<BufferedImage> viewed = new ArrayList<>();
+			BufferedImage left = new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB);
+			BufferedImage right = new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB);
+			ImageDisplayFrame.callback = viewed::add;
+			ImageComparison.callback = (a, b) -> viewed.addAll(List.of(a, b));
+			ImageDisplayFrame.showImage(left);
+			ImageComparison.showComparison(left, null, right, null);
+			check(viewed.equals(List.of(left, left, right)), "Image hosts must work without constructing a JFrame");
+		} finally {
+			ImageDisplayFrame.callback = imageHost;
+			ImageComparison.callback = comparisonHost;
+		}
 		System.out.println("Native dialog tests passed");
 	}
 

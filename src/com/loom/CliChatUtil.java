@@ -454,6 +454,10 @@ public class CliChatUtil {
 		if (lower.startsWith("anthropic:")) {
 			lower = lower.substring("anthropic:".length());
 		}
+		// Keep explicit 5.6 selections pinned even when the CLI's family aliases change.
+		if (lower.equals("claude-opus-5-6") || lower.equals("claude-sonnet-5-6")) {
+			return lower;
+		}
 		if (lower.contains("fable")) {
 			return "fable";
 		}

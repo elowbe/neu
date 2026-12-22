@@ -2,8 +2,6 @@ package com.loom.graph.nodes;
 
 import java.awt.image.BufferedImage;
 
-import javax.swing.JFrame;
-
 import com.loom.ImageDisplayFrame;
 import com.loom.graph.Attribute;
 import com.loom.graph.Graph;
@@ -12,7 +10,7 @@ import com.loom.graph.Node;
 
 public class ImageDisplayNode extends Node {
     {
-        nodeDescription = "Opens the supplied BufferedImage in a separate ImageDisplayFrame window.";
+        nodeDescription = "Opens the supplied BufferedImage in the image viewer.";
     }
 
 	public ImageDisplayNode(Graph graph) {
@@ -27,7 +25,7 @@ public class ImageDisplayNode extends Node {
 			Object val = getAttribute("image").getValue();
 			if (val instanceof BufferedImage) {
 				BufferedImage input = (BufferedImage) val;
-				new ImageDisplayFrame(input).setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+				ImageDisplayFrame.showImage(input);
 			}
 			
 		} catch (Exception e) {

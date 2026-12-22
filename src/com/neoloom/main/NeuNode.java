@@ -958,6 +958,11 @@ public class NeuNode extends com.jinteractive.gui.nodes.Node implements Valuable
         else if (node.executionTime > 0)
             timing = TimeFormatter.formatDuration(node.executionTime);
         setTitle(title);
+        if (node.calculating) {
+            String progress = node instanceof com.loom.graph.nodes.ModelTaskNode task ? task.progress
+                    : node instanceof ModuleNode module ? module.modelProgress() : "";
+            if (!progress.isBlank()) timing = progress + " " + timing;
+        }
         setSubtitle(timing);
         setDescription(node.nodeDescription);
     }
