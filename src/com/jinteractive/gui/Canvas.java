@@ -14,6 +14,8 @@ public interface Canvas {
 	public void scroll(int amount);
 	public void keyDown(KeyEvent e);
 	public void keyUp(KeyEvent e);
+	/** Discard held keys when a playtest takes over the keyboard. */
+	default void clearKeys() {}
 	/** The display or its host window lost focus. No matching key-up events are guaranteed. */
 	default void inputLost() {}
 }

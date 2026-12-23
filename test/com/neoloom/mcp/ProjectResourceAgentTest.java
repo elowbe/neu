@@ -16,10 +16,13 @@ import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.jinteractive.gui.CanvasDisplay;
+import com.jinteractive.gui.Display;
 import com.jinteractive.main.AppDirs;
 import com.jinteractive.main.GraphicsPanel;
 import com.loom.ProjectResources;
 import com.loom.graph.nodes.UiCameraNode;
+import com.loom.graph.nodes.UiCanvasNode;
 import com.neoloom.main.AgentGuidance;
 import com.neoloom.main.MagicHand;
 import com.neoloom.main.NeuFiles;
@@ -165,8 +168,8 @@ public final class ProjectResourceAgentTest {
 		call(client, "write_resource", new JSONObject().put("path", path).put("content", script));
 		String wiring = CanvasExamples.PROJECT_CANVAS.substring(CanvasExamples.PROJECT_CANVAS.indexOf("win = create"));
 		call(client, "run_magichand", new JSONObject().put("script", wiring));
-		var canvas = graph.graph.getNodeList().stream().filter(n -> n instanceof com.loom.graph.nodes.UiCanvasNode)
-				.findFirst().orElseThrow();
+		var canvas = graph.graph.getNodeList().stream().filter(UiCanvasNode.class::isInstance)
+				.map(UiCanvasNode.class::cast).findFirst().orElseThrow();
 		Thread loop = UiMcpToolsTest.startLoop(panel);
 		JSONObject run = new JSONObject().put("keep_running", true).put("timeout_seconds", 4);
 		try {
@@ -186,8 +189,12 @@ public final class ProjectResourceAgentTest {
 			JSONArray invalid = new JSONArray(steps.toString());
 			invalid.getJSONObject(2).put("keys", new JSONArray().put("not-a-key"));
 			check(client.callTool("ui_playtest", play.put("steps", invalid), TIMEOUT).isError(), "Invalid key");
+			CanvasDisplay display = (CanvasDisplay) canvas.getUIOutput();
+			Display.setFocused(null);
 			var result = client.callTool("ui_playtest", play.put("steps", steps), TIMEOUT);
+			check(Display.getFocused() == null, "Playtest took focus");
 			check(!result.isError() && result.images().size() == 4 && result.text().contains("x=-")
+					&& result.text().contains("w=true")
 					&& result.text().contains("starts=1 held=2") && result.text().contains("starts=1 held=0")
 					&& !result.images().get(1).equals(result.images().get(2)), result.text());
 			call(client, "ui_playtest", play.put("steps", new JSONArray().put(steps.get(0))).put("screenshots", false));
@@ -207,11 +214,18 @@ public final class ProjectResourceAgentTest {
 					&& reportPads.contains("jumps=1 device=keyboard slot=0 wheel=0.0 throttle=0.4 w=false pads=1")
 					&& reportPads.contains("jumps=1 device=keyboard slot=0 wheel=0.0 throttle=0.0 w=false pads=0"),
 					"Simultaneous devices, one-shot press, keyboard swap, disconnect: " + reportPads);
-			play.put("steps", new JSONArray("[{keys:['w','escape'],ms:400}]"));
-			var lost = client.callTool("ui_playtest", play, TIMEOUT);
-			check(lost.isError() && lost.text().contains("focus"), lost.text());
+			display.takeFocus();
+			check(display.isFocused(), "Expected focus before Escape");
+			play.put("steps", new JSONArray("""
+					[{"keys":["w","escape"],"ms":200,"controllers":[{"slot":2,"buttons":["south"]}]},
+					 {"keys":["w","left"],"ms":200,"controllers":[{"slot":2,"buttons":["south"]}]}]
+					"""));
+			String blurred = call(client, "ui_playtest", play);
+			check(!display.isFocused() && blurred.contains("starts=3 held=2 jumps=2")
+					&& blurred.contains("w=true pads=1"), blurred);
 			Thread.sleep(150);
-			check(graph.graph.globalStorage.get("playtest").toString().contains("starts=3 held=0"), "Lost focus stuck keys");
+			String released = graph.graph.globalStorage.get("playtest").toString();
+			check(released.contains("starts=3 held=0") && released.contains("w=false pads=0"), released);
 			call(client, "stop_graph", new JSONObject());
 			var image = new java.awt.image.BufferedImage(1800, 24, java.awt.image.BufferedImage.TYPE_INT_ARGB);
 			image.setRGB(10, 12, 0x80123456);

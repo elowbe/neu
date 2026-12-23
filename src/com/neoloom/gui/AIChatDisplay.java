@@ -69,6 +69,7 @@ import com.loom.graph.nodes.OllamaListModelsNode;
 import com.neoloom.gui.AIChatDisplay.ChatMessage.MessageType;
 import com.neoloom.gui.callbacks.AIChatCallback;
 import com.neoloom.gui.callbacks.ConfirmCallback;
+import com.jinteractive.gui.neo.HostDialogs;
 import com.neoloom.gui.callbacks.TextInputCallback;
 import com.neoloom.main.Neu;
 import com.neoloom.mcp.AgentSession;
@@ -770,7 +771,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		contextMenu.addSeparator();
 
 		JMenuItem clearChatItem = new JMenuItem("Clear Chat");
-		clearChatItem.addActionListener(e -> clearChat());
+		clearChatItem.addActionListener(e -> requestNewChat());
 		contextMenu.add(clearChatItem);
 
 		contextMenu.addSeparator();
@@ -932,8 +933,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		FontMetrics bfm = g2d.getFontMetrics();
 		int newWidth = bfm.stringWidth("New chat") + 40;
 		newChatButton.setBounds(r.x + r.width - 8 - newWidth, Math.round(headerMid - 14), newWidth, 28);
-		boolean canClear = !messages.isEmpty();
-		NeuUI.button(g2d, newChatButton, "New chat", icon(FontAwesome.PLUS, 11, canClear ? TEXT_COLOR : FAINT_TEXT),
+		boolean canUndo = canUndoNewChat();
+		boolean canClear = canUndo || !messages.isEmpty();
+		NeuUI.button(g2d, newChatButton, canUndo ? "Undo" : "New chat",
+				icon(canUndo ? FontAwesome.UNDO : FontAwesome.PLUS, 11, canClear ? TEXT_COLOR : FAINT_TEXT),
 				NeuUI.ButtonStyle.GHOST, canClear && newChatButton.contains(lastMouse) ? 1f : 0f, canClear);
 		g2d.setFont(Neu.font_small_bold.deriveFont(13f));
 		FontMetrics tfm = g2d.getFontMetrics();
@@ -3474,8 +3477,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			return;
 		}
 		if (newChatButton.contains(p)) {
-			if (!messages.isEmpty()) {
-				clearChat();
+			if (canUndoNewChat()) {
+				undoNewChat();
+			} else if (!messages.isEmpty()) {
+				requestNewChat();
 			}
 			return;
 		}
@@ -3990,7 +3995,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 		case KeyEvent.VK_L:
 			if (command) {
-				clearChat();
+				requestNewChat();
 			}
 			break;
 
@@ -4204,7 +4209,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void runCommand(SlashCommand command) {
 		switch (command) {
 		case NEW:
-			clearChat();
+			requestNewChat();
 			break;
 		case STOP:
 			if (conversation.isRunning()) {
@@ -4360,6 +4365,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		private volatile boolean running;
 		private volatile boolean stopping;
 		private volatile long runStartedAt;
+		/** The chat replaced by the last new chat, kept until a message is sent so it can be undone. */
+		private volatile ClearedChat beforeNewChat;
 
 		private Conversation(AIChatDisplay owner) {
 			this.owner = owner;
@@ -4807,11 +4814,72 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		view.unreadBelow = next.unread;
 	}
 
+	/** What a new chat replaced: enough to put the old conversation back. */
+	private record ClearedChat(List<ChatMessage> messages, String configDir, String configLabel) {
+	}
+
+	/**
+	 * Asks before starting a new chat. An empty chat has nothing to lose, so it is
+	 * cleared without asking.
+	 */
+	public void requestNewChat() {
+		if (conversation.isRunning() || messages.isEmpty()) {
+			clearChat();
+			return;
+		}
+		Conversation target = conversation;
+		HostDialogs.choose("New chat",
+				"Start a new chat? The current conversation is cleared. You can undo this until you send a message.",
+				new String[] { "New chat", "Cancel" }, choice -> {
+					if (choice == 0 && conversation == target) {
+						clearChat();
+					}
+				});
+	}
+
+	/** True while the last new chat can still be undone: nothing has been sent since. */
+	public boolean canUndoNewChat() {
+		return conversation.beforeNewChat != null && messages.isEmpty() && !conversation.isRunning();
+	}
+
+	/** Brings back the conversation the last new chat replaced, with its Claude config. */
+	public void undoNewChat() {
+		ClearedChat previous = conversation.beforeNewChat;
+		if (previous == null || !canUndoNewChat()) {
+			return;
+		}
+		if (callback != null) {
+			try {
+				callback.onChatRestored(previous.configDir());
+			} catch (IllegalStateException e) {
+				showToast(e.getMessage());
+				return;
+			}
+		}
+		conversation.beforeNewChat = null;
+		conversation.claudeConfigDir = previous.configDir();
+		conversation.claudeConfigLabel = previous.configLabel();
+		messages.addAll(previous.messages());
+		clearMessageHistory();
+		for (ChatMessage message : messages) {
+			if (message.role == ChatMessage.MessageRole.USER) addToMessageHistory(message.content);
+		}
+		followNewContent(true);
+		if (callback != null) {
+			callback.onChatSaved();
+		}
+		showToast("Restored the previous chat");
+	}
+
 	/** Clears the chat and starts a new agent session, unlocking the Claude config. */
 	public void clearChat() {
 		if (conversation.isRunning()) {
 			addMessage(ChatMessage.MessageRole.SYSTEM, "Stop the agent before starting a new session.");
 			return;
+		}
+		if (!messages.isEmpty()) {
+			conversation.beforeNewChat = new ClearedChat(List.copyOf(messages), conversation.claudeConfigDir,
+					conversation.claudeConfigLabel);
 		}
 		messages.clear();
 		clearMessageHistory();
@@ -5117,6 +5185,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (!claimClaudeConfigForSession()) {
 			return;
 		}
+		conversation.beforeNewChat = null;
 		if (!message.isEmpty()) {
 			addToMessageHistory(message);
 		}

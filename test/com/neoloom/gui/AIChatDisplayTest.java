@@ -55,6 +55,7 @@ public final class AIChatDisplayTest {
 		checkModelLabels(chat);
 		ChatViewport view = (ChatViewport) get(chat, "view");
 		Display.setFocused(chat);
+		checkUndoNewChat(panel, chat);
 
 		render(chat, null);
 
@@ -263,6 +264,29 @@ public final class AIChatDisplayTest {
 		String local = "ollama:gpt-6.3-astra:latest";
 		check(AIChatDisplay.modelDisplayName(local).equals(local), "local models keep their tags");
 		check(chat.getAvailableModels().contains("openai:gpt-6.3-astra"), "model selection retains provider IDs");
+	}
+
+	/** A new chat can be undone, restoring the old log, until a message is sent. */
+	private static void checkUndoNewChat(GraphicsPanel panel, AIChatDisplay chat) {
+		chat.clearChat();
+		check(!chat.canUndoNewChat(), "clearing an empty chat leaves nothing to undo");
+		fill(chat, 4);
+		int before = chat.getMessages().size();
+		String firstId = chat.getMessages().get(0).getId();
+		chat.clearChat();
+		check(chat.getMessages().isEmpty(), "a new chat starts empty");
+		check(chat.canUndoNewChat(), "a fresh new chat can be undone");
+		chat.undoNewChat();
+		check(chat.getMessages().size() == before, "undo restores every message");
+		check(chat.getMessages().get(0).getId().equals(firstId), "undo restores the same messages");
+		check(!chat.canUndoNewChat(), "undo is spent once used");
+
+		chat.clearChat();
+		type(panel, chat, "hello");
+		press(panel, chat, KeyEvent.VK_ENTER, 0);
+		check(!chat.canUndoNewChat(), "sending a message ends the undo window");
+		chat.clearChat();
+		chat.clearChat();
 	}
 
 	/** Attached snips: composer thumbnails, image-only sends, bubbles, history, and the crop math. */

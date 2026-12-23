@@ -186,7 +186,7 @@ public final class UiMcpTools {
 				action(), this::pressKey));
 
 		server.addTool(new Tool("ui_playtest", "Play a sequence on a live UiCanvas",
-				"Focuses the canvas and holds keys and optional simulated controllers across game ticks. "
+				"Holds keys and optional simulated controllers across game ticks without clicking or changing focus. "
 						+ "When any step specifies controllers, each step replaces the devices for this canvas only "
 						+ "(omitted or [] disconnects them). Physical devices resume at the end. Returns a "
 						+ "cropped frame before and after each step, optional script telemetry from globals['playtest'], "
@@ -508,7 +508,7 @@ public final class UiMcpTools {
 			return ToolResult.error(header(graph, elements));
 		}
 		Point point = resolvePoint(new JSONObject().put("target", arguments.getString("target")), elements, panel);
-		if (!(point.display instanceof CanvasDisplay canvas) || canvas.canvas == null) {
+		if (!(point.display instanceof CanvasDisplay canvas) || !canPlaytest(canvas)) {
 			return ToolResult.error("Target a live UiCanvas from ui_snapshot.");
 		}
 		ensureNotCancelled(context);
@@ -517,15 +517,16 @@ public final class UiMcpTools {
 		StringBuilder out = new StringBuilder("UiCanvas ").append(point.element.ref);
 		boolean capture = arguments.optBoolean("screenshots", true);
 		boolean simulate = steps.stream().anyMatch(step -> step.controllers != null);
-		canvas.getInputSource().setFeedbackBlocked(true);
+		canvas.getInputSource().beginPlaytest();
 		try {
-			if (!canvas.isFocused()) {
-				clickAt(panel, point, MouseEvent.BUTTON1, false);
-			}
+			onEdt(() -> {
+				if (canPlaytest(canvas)) canvas.canvas.clearKeys();
+				return null;
+			});
 			for (int i = 0; i <= steps.size(); i++) {
 				ensureNotCancelled(context);
-				if (!graph.isRunning || canvas.isDestroyed() || !canvas.acceptsInput()) {
-					return ToolResult.error("Canvas stopped or lost keyboard focus. Check ui_snapshot.");
+				if (!graph.isRunning || !canPlaytest(canvas)) {
+					return ToolResult.error("Canvas stopped, hidden or disabled. Check ui_snapshot.");
 				}
 				out.append("\n").append(i == 0 ? "Before" : "After " + arguments.getJSONArray("steps").get(i - 1));
 				if (capture) {
@@ -542,17 +543,16 @@ public final class UiMcpTools {
 				if (simulate) canvas.getInputSource().simulate(step.controllers == null ? List.of() : step.controllers);
 				changeKeys(canvas, held, step.keys);
 				long end = System.nanoTime() + step.ms * 1_000_000L;
-				while (System.nanoTime() < end && graph.isRunning && !canvas.isDestroyed() && canvas.acceptsInput()) {
+				while (System.nanoTime() < end && graph.isRunning && canPlaytest(canvas)) {
 					ensureNotCancelled(context);
 					Thread.sleep(Math.clamp((end - System.nanoTime()) / 1_000_000L, 1, FRAME_MS));
 				}
 			}
 		} finally {
 			try {
-				if (simulate) canvas.getInputSource().simulate(null);
 				changeKeys(canvas, held, Map.of());
 			} finally {
-				if (graph.isRunning && !canvas.isDestroyed()) canvas.getInputSource().setFeedbackBlocked(false);
+				canvas.getInputSource().endPlaytest();
 			}
 		}
 		List<String> errors = NeuMcpTools.collectErrors(graph);
@@ -564,24 +564,25 @@ public final class UiMcpTools {
 		return ToolResult.images(out.toString(), images, !errors.isEmpty());
 	}
 
-	/** Target only this canvas. Release directly even after a focus change, which filters normal key events. */
+	private static boolean canPlaytest(CanvasDisplay canvas) {
+		return canvas.canvas != null && canvas.isEnabled() && canvas.isEffectivelyVisible();
+	}
+
 	private static void changeKeys(CanvasDisplay canvas, Map<Integer, Character> held, Map<Integer, Character> next)
 			throws Exception {
 		onEdt(() -> {
 			for (int code : new ArrayList<>(held.keySet())) {
 				if (!next.containsKey(code)) {
-					KeyEvent event = new KeyEvent(canvas.graphicsPanel, KeyEvent.KEY_RELEASED,
-							System.currentTimeMillis(), 0, code, held.remove(code));
-					if (canvas.isFocused()) canvas.keyReleased(event);
-					else if (canvas.canvas != null && !canvas.isDestroyed()) canvas.canvas.keyUp(event);
+					canvas.playtestKey(new KeyEvent(canvas.graphicsPanel, KeyEvent.KEY_RELEASED,
+							System.currentTimeMillis(), 0, code, held.remove(code)));
 				}
 			}
 			for (var key : next.entrySet()) {
-				if (!canvas.acceptsInput() || canvas.isDestroyed()) {
-					throw new IllegalStateException("Canvas lost focus.");
+				if (!canPlaytest(canvas)) {
+					throw new IllegalStateException("Canvas stopped, hidden or disabled.");
 				}
 				if (held.putIfAbsent(key.getKey(), key.getValue()) == null) {
-					canvas.keyPressed(new KeyEvent(canvas.graphicsPanel, KeyEvent.KEY_PRESSED,
+					canvas.playtestKey(new KeyEvent(canvas.graphicsPanel, KeyEvent.KEY_PRESSED,
 							System.currentTimeMillis(), 0, key.getKey(), key.getValue()));
 				}
 			}

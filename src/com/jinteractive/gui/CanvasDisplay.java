@@ -297,9 +297,18 @@ public class CanvasDisplay extends Display implements KeyListener {
 		}
 	}
 
+	/** Deliver scripted events to this canvas only, bypassing the panel's keyboard focus. */
+	public void playtestKey(KeyEvent event) {
+		boolean down = event.getID() == KeyEvent.KEY_PRESSED;
+		inputSource.playtestKey(event.getKeyCode(), down);
+		if (canvas == null || isDestroyed()) return;
+		if (down) canvas.keyDown(event);
+		else canvas.keyUp(event);
+	}
+
 	@Override
 	public void keyPressed(KeyEvent e) {
-		if (canvas != null && acceptsInput()) {
+		if (canvas != null && !inputSource.isPlaytesting() && acceptsInput()) {
 			inputSource.setFocused(true);
 			inputSource.key(e.getKeyCode(), true);
 			canvas.keyDown(e);
@@ -308,6 +317,7 @@ public class CanvasDisplay extends Display implements KeyListener {
 
 	@Override
 	public void keyReleased(KeyEvent e) {
+		if (inputSource.isPlaytesting()) return;
 		inputSource.key(e.getKeyCode(), false);
 		if (canvas != null && isFocused()) {
 			canvas.keyUp(e);

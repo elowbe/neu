@@ -253,7 +253,7 @@ public class UiCanvasNode extends BaseUINode {
 
 			@Override
 			public void tick(Float delta) {
-				if (!display.acceptsInput()) keysDown.clear();
+				if (!display.acceptsInput() && !display.getInputSource().isPlaytesting()) keysDown.clear();
 				if (compiledScript == null)
 					return;
 				setUiSizeProps();
@@ -365,8 +365,13 @@ public class UiCanvasNode extends BaseUINode {
 			}
 
 			@Override
-			public void inputLost() {
+			public void clearKeys() {
 				keysDown.clear();
+			}
+
+			@Override
+			public void inputLost() {
+				if (!display.getInputSource().isPlaytesting()) clearKeys();
 				buttonsDown.clear();
 			}
 

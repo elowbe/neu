@@ -52,6 +52,35 @@ class GameInputTest {
 	}
 
 	@Test
+	void playtestKeepsScriptedInputAcrossBlurAndRestoresFocusRules() {
+		InputSource source = new InputSource();
+		try (var canvas = source.open(); var node = source.open()) {
+			source.beginPlaytest();
+			source.playtestKey(VK_W, true);
+			source.simulate(List.of(Controller.virtual(1, "gamepad", Map.of(), List.of("south"))));
+			assertTrue(canvas.read().pressed("key:W"));
+			source.setFocused(true);
+			source.key(VK_W, false);
+			source.key(VK_A, true);
+			source.setFocused(false);
+			GameInput held = canvas.read();
+			assertTrue(held.down("key:W"));
+			assertFalse(held.down("key:A"));
+			assertTrue(held.down("south"));
+			assertFalse(held.released("south"));
+			assertTrue(node.read().pressed("south"));
+			source.endPlaytest();
+			source.key(VK_A, true);
+			GameInput released = canvas.read();
+			assertTrue(released.released("key:W"));
+			assertTrue(released.released("south"));
+			assertFalse(released.down("key:A"));
+			assertFalse(node.read().connected(1));
+			assertFalse(source.isPlaytesting());
+		}
+	}
+
+	@Test
 	void simultaneousPlayersAnalogThresholdsDriftAndSwaps() {
 		InputSource source = simulation();
 		try (var reader = source.open()) {

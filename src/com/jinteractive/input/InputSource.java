@@ -15,6 +15,7 @@ public final class InputSource {
 	private int activeSlot;
 	private boolean focused, simulated, sampled;
 	private boolean feedbackBlocked;
+	private volatile boolean playtesting;
 	private List<Controller> activityBaseline = List.of();
 
 	public synchronized Reader open() {
@@ -55,7 +56,7 @@ public final class InputSource {
 		boolean feedback(GameInput frame, Controller wheel, WheelFeedback settings) {
 			synchronized (InputSource.this) {
 				Controller current = state.find(wheel.slot());
-				if (frame != latest || !focused || simulated || feedbackBlocked || current == null
+				if (frame != latest || !focused || simulated || playtesting || feedbackBlocked || current == null
 						|| current.id() != wheel.id() || System.nanoTime() - readAt >= WheelOutput.TIMEOUT) return false;
 				if (settings == null || settings.silent()) {
 					if (requestedFeedback) Controllers.stopFeedback(this, wheel.id());
@@ -99,7 +100,13 @@ public final class InputSource {
 		if (!focused) {
 			// Keep the SDL handles (and player slots and pedal calibration) until the
 			// last reader closes. hardware() ignores input while we are unfocused.
-			clear();
+			if (playtesting) {
+				// Only physical devices follow focus. Keep the scripted keys and virtual devices held.
+				sampled = false;
+				if (!simulated) update(List.of());
+			} else {
+				clear();
+			}
 		} else if (!readers.isEmpty() && !simulated) {
 			Controllers.subscribe(this);
 		}
@@ -120,8 +127,35 @@ public final class InputSource {
 		notifyAll();
 	}
 
+	/** Give the playtest exclusive keyboard input without changing hardware focus. */
+	public synchronized void beginPlaytest() {
+		if (playtesting) throw new IllegalStateException("Canvas is already being playtested.");
+		playtesting = true;
+		readers.forEach(Reader::revokeFeedback);
+		publish(new State(Set.of(), state.controllers()));
+	}
+
+	public boolean isPlaytesting() {
+		return playtesting;
+	}
+
+	public synchronized void endPlaytest() {
+		if (simulated) simulate(null);
+		publish(new State(Set.of(), state.controllers()));
+		playtesting = false;
+	}
+
 	public synchronized void key(int code, boolean down) {
-		if (!focused || code == 0 || state.keys().contains(code) == down) return;
+		if (focused && !playtesting) changeKey(code, down);
+	}
+
+	public synchronized void playtestKey(int code, boolean down) {
+		if (!playtesting) throw new IllegalStateException("No active playtest.");
+		changeKey(code, down);
+	}
+
+	private void changeKey(int code, boolean down) {
+		if (code == 0 || state.keys().contains(code) == down) return;
 		Set<Integer> keys = new HashSet<>(state.keys());
 		if (down) {
 			keys.add(code);
@@ -143,7 +177,7 @@ public final class InputSource {
 		if (!simulated && focused && !readers.isEmpty()) Controllers.subscribe(this);
 	}
 
-	/** Even automated key-only playtests must not operate a physical steering motor. */
+	/** Stop feedback when a graph stops but its last canvas is still visible. */
 	public synchronized void setFeedbackBlocked(boolean blocked) {
 		feedbackBlocked = blocked;
 		if (blocked) readers.forEach(Reader::revokeFeedback);
@@ -160,7 +194,7 @@ public final class InputSource {
 	}
 
 	private void update(List<Controller> devices) {
-		if (!focused || state.controllers().equals(devices)) return;
+		if ((!focused && !playtesting) || state.controllers().equals(devices)) return;
 		State next = new State(state.keys(), devices);
 		if (activeSlot != 0 && (next.find(activeSlot) == null || next.find(activeSlot).id() != state.find(activeSlot).id())) {
 			activeDevice = "keyboard";

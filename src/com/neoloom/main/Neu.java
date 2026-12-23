@@ -1054,6 +1054,22 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 			}
 
 			@Override
+			public void onChatRestored(String claudeConfigDir) {
+				TabAgent tab = tabAgentShowing();
+				if (tab != null && claudeConfigDir != null) {
+					tab.mcp.agentSession().bind(claudeConfigDir);
+				}
+			}
+
+			@Override
+			public void onChatSaved() {
+				TabAgent tab = tabAgentShowing();
+				if (tab != null) {
+					saveChat(tab);
+				}
+			}
+
+			@Override
 			public void onMessageInteraction(AIChatDisplay.ChatMessage message) {
 				// Handle message interactions (copy, retry, etc.)
 				if (message.getRole() == AIChatDisplay.ChatMessage.MessageRole.ASSISTANT
