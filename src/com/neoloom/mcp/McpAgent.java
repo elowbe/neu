@@ -10,6 +10,11 @@ public interface McpAgent {
 
 	/** Receives progress while a run is in flight. Called from worker threads. */
 	interface Listener {
+		/** Opt in to the live checklist for this run. Headless runs skip it. */
+		default AgentTodos todos() {
+			return null;
+		}
+
 		/** Visible assistant text, in order. */
 		void onText(String delta);
 

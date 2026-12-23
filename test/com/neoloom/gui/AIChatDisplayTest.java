@@ -1,5 +1,7 @@
 package com.neoloom.gui;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 
 import java.awt.Graphics2D;
@@ -22,6 +24,8 @@ import com.jinteractive.main.AppDirs;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.main.Camera;
 import com.jinteractive.main.GraphicsPanel;
+import com.jinteractive.math.Vector2D;
+import com.neoloom.mcp.AgentTodos;
 import com.neoloom.gui.AIChatDisplay.ChatMessage.MessageRole;
 import com.neoloom.gui.AIChatDisplay.ChatMessage.MessageState;
 import com.neoloom.gui.AIChatDisplay.ChatViewport;
@@ -55,6 +59,7 @@ public final class AIChatDisplayTest {
 		checkModelLabels(chat);
 		ChatViewport view = (ChatViewport) get(chat, "view");
 		Display.setFocused(chat);
+		checkChecklist(panel, chat, view);
 		checkUndoNewChat(panel, chat);
 
 		render(chat, null);
@@ -219,6 +224,81 @@ public final class AIChatDisplayTest {
 		chat.getConversation().setRunning(false);
 		System.out.println("AIChatDisplayTest passed");
 
+	}
+
+	private static void checkChecklist(GraphicsPanel panel, AIChatDisplay chat, ChatViewport view) throws Exception {
+		var original = chat.getConversation();
+		var conversation = chat.newConversation();
+		chat.setConversation(conversation);
+		conversation.addMessage(MessageRole.USER, "Build an image resizing graph with a preview.");
+		conversation.setRunning(true);
+		var listener = new McpAgentChatListener(conversation, null);
+		render(chat, null);
+		Rectangle composer = new Rectangle((Rectangle) get(chat, "composerRect"));
+		int originalHeight = view.area.height;
+		AgentTodos todos = listener.todos();
+		JSONArray items = new JSONArray(List.of("Read the graph", "Add image input", "Connect resize node",
+				"Show preview", "Test image output"));
+		JSONObject update = new JSONObject().put("items", items).put("completed", 2);
+		listener.onToolCall(AgentTodos.TOOL, update.toString());
+		listener.onToolResult(AgentTodos.TOOL, false, todos.update(update).text());
+		check(chat.getMessages().size() == 1, "checklist updates stay out of the transcript");
+		render(chat, null);
+		Rectangle bar = new Rectangle(conversation.checklist.bounds);
+		check(conversation.checklist.summary(true).equals("Connect resize node"), "collapsed bar names the current task");
+		check(bar.height > 0 && bar.height < 50 && view.area.height < originalHeight, "collapsed by default");
+		check(bar.y >= view.area.getMaxY() && bar.getMaxY() < composer.y, "bar between history and input");
+		Display.setHovered(chat);
+		chat.onMouseDown(new Vector2D(chat.bounds.getX() + bar.getCenterX(), chat.bounds.getY() + bar.getCenterY()),
+				ButtonType.LEFT);
+		Display.setHovered(null);
+		render(chat, null);
+		Rectangle expanded = new Rectangle(conversation.checklist.bounds);
+		check(conversation.checklist.summary(true).equals("2 of 5 tasks complete"), "expanded header counts completed tasks");
+		check(expanded.height > bar.height + 20 * items.length(), "click reveals all rows");
+		check(composer.equals(get(chat, "composerRect")), "expansion leaves the input pinned");
+
+		chat.setConversation(chat.newConversation());
+		todos.update(new JSONObject().put("completed", 3));
+		render(chat, null);
+		check(view.area.height == originalHeight, "background progress stays in its tab");
+		chat.setConversation(conversation);
+		render(chat, null);
+		check(conversation.checklist.bounds.equals(expanded), "updates preserve expansion across tab switches");
+		chat.resize(440, 400);
+		chat.setInputText("one\ntwo\nthree\nfour");
+		render(chat, null);
+		check(conversation.checklist.bounds.height > bar.height && view.area.getMaxY() <= conversation.checklist.bounds.y,
+				"short panels leave room for history and a scrollable checklist");
+		chat.setInputText("A long draft\n".repeat(12));
+		for (int i = 0; i < 10; i++) conversation.draftImages.add(new File("sample-" + i + ".txt"));
+		render(chat, null);
+		check(conversation.checklist.bounds.height > bar.height && view.area.getMaxY() <= conversation.checklist.bounds.y,
+				"a long draft and attachments still leave room for the checklist");
+		conversation.draftImages.clear();
+		chat.resize(WIDTH, HEIGHT);
+		chat.clearInput();
+		int command = Settings.isMac() ? InputEvent.META_DOWN_MASK : InputEvent.CTRL_DOWN_MASK;
+		press(panel, chat, KeyEvent.VK_J, command | InputEvent.SHIFT_DOWN_MASK);
+		listener.abort(MessageState.CANCELLED);
+		conversation.setRunning(false);
+		render(chat, null);
+		check(conversation.checklist.summary(false).equals("3 of 5 tasks complete"), "a stopped run has no current task");
+		check(conversation.checklist.bounds.equals(bar) && todos.snapshot().completed() == 3,
+				"keyboard collapses checklist and stopping preserves partial progress");
+		chat.clearChat();
+		render(chat, null);
+		check(view.area.height == originalHeight, "clearing the chat removes the checklist");
+		chat.undoNewChat();
+		check(conversation.checklist.todos == todos, "undo restores the checklist");
+		conversation.setRunning(true);
+		check(conversation.checklist.todos.snapshot() == null, "a new run starts fresh");
+		conversation.checklist.todos.update(update.put("completed", items.length()));
+		conversation.setRunning(false);
+		render(chat, null);
+		check(conversation.checklist.bounds.equals(bar), "a new checklist starts collapsed");
+		check(conversation.checklist.summary(false).equals("All tasks complete"), "last update completes the checklist");
+		chat.setConversation(original);
 	}
 
 	private static void checkPanelSlide(AIChatDisplay chat) {

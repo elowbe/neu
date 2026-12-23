@@ -820,6 +820,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		layoutFrame(g2d);
 
 		drawChatArea(g2d, view, messages, conversation, true, mx, my, hits, boxes);
+		conversation.checklist.draw(g2d, theme, conversation.isRunning() && !conversation.isStopping(), mx, my);
 		drawComposer(g2d, mx, my);
 		drawToolbar(g2d, toolbarRect);
 		drawResizeEdge(g2d);
@@ -858,11 +859,29 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		List<WrappedLine> wrapped = wrapInputText(inputFm, inputWrapWidth);
 		int lineHeight = inputFm.getHeight();
 		int visibleLines = Math.max(1, Math.min(MAX_INPUT_LINES, wrapped.size()));
-		int textHeight = visibleLines * lineHeight;
-		// Attached snips sit in a row above the text.
+		int chatTop = TOOLBAR_HEIGHT + SECTION_GAP;
+		int checklistTop = chatTop + SECTION_GAP + 40;
+		AgentChecklist checklist = conversation.checklist;
+		int controls = INPUT_PAD_TOP + 6 + ACTION_ROW + 6;
+		int checklistSpace = checklist.minimumSpace();
+		int room = height - PADDING - checklistTop - checklistSpace - controls;
 		List<Rectangle> thumbs = thumbLayout(attachments, inputWrapWidth, ATTACH_THUMB);
 		int attachHeight = thumbs.isEmpty() ? 0 : extentY(thumbs) + THUMB_GAP;
-		int composerHeight = INPUT_PAD_TOP + attachHeight + textHeight + 6 + ACTION_ROW + 6;
+		if (checklistSpace > 0) {
+			// Even with ten attachments, leave space for a line of text and the checklist.
+			if (attachHeight + lineHeight > room) {
+				int columns = (thumbs.size() + 1) / 2;
+				int cell = (inputWrapWidth + THUMB_GAP) / columns;
+				for (int i = 0; i < thumbs.size(); i++) {
+					thumbs.get(i).setBounds(i % columns * cell, i / columns * (32 + THUMB_GAP), cell - THUMB_GAP, 32);
+				}
+				attachHeight = extentY(thumbs) + THUMB_GAP;
+			}
+			visibleLines = Math.clamp((room - attachHeight) / lineHeight, 1, visibleLines);
+		}
+		int textHeight = visibleLines * lineHeight;
+		if (textHeight < inputTextRect.height) caretScrollPending = true;
+		int composerHeight = controls + attachHeight + textHeight;
 
 		toolbarRect.setBounds(0, 0, width, TOOLBAR_HEIGHT);
 		composerRect.setBounds(PADDING, height - PADDING - composerHeight, innerWidth, composerHeight);
@@ -875,8 +894,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			attachmentBounds.add(thumb);
 			attachmentRemoveBounds.add(new Rectangle(thumb.x + thumb.width - 18, thumb.y + 2, 16, 16));
 		}
-		int chatTop = toolbarRect.y + toolbarRect.height + SECTION_GAP;
-		view.area.setBounds(PADDING, chatTop, innerWidth, Math.max(40, composerRect.y - SECTION_GAP - chatTop));
+		checklist.layout(composerRect, checklistTop);
+		int chatBottom = checklist.bounds.isEmpty() ? composerRect.y : checklist.bounds.y;
+		view.area.setBounds(PADDING, chatTop, innerWidth, Math.max(40, chatBottom - SECTION_GAP - chatTop));
 
 		maxInputScrollOffset = Math.max(0, wrapped.size() * lineHeight - textHeight);
 		if (caretScrollPending) {
@@ -2149,7 +2169,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		g2d.setStroke(old);
 	}
 
-	private static void drawCheck(Graphics2D g2d, int cx, int cy, Color color) {
+	static void drawCheck(Graphics2D g2d, int cx, int cy, Color color) {
 		Stroke old = g2d.getStroke();
 		g2d.setStroke(new BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
 		g2d.setColor(color);
@@ -2972,7 +2992,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int w = fm.stringWidth(text) + 24;
 		int h = fm.getHeight() + 10;
 		int x = composerRect.x + (composerRect.width - w) / 2;
-		int y = composerRect.y - h - 10;
+		int y = view.area.y + view.area.height - h;
 		int alpha = (int) Math.min(255, remaining / 2);
 		g2d.setColor(new Color(0x21, 0x26, 0x2D, alpha));
 		g2d.fillRoundRect(x, y, w, h, h, h);
@@ -3327,7 +3347,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			return HAND_CURSOR;
 		}
 		if (modelButton.contains(p) || claudeConfigButton.contains(p) || thinkingButton.contains(p)
-				|| newChatButton.contains(p)
+				|| newChatButton.contains(p) || conversation.checklist.bounds.contains(p)
 				|| sendButton.contains(p) || stopButton.contains(p) || snipButton.contains(p)
 				|| attachmentAt(p) >= 0 || hitAt(p) != null || isOverConfirmButtons(p)) {
 			return HAND_CURSOR;
@@ -3482,6 +3502,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			} else if (!messages.isEmpty()) {
 				requestNewChat();
 			}
+			return;
+		}
+		if (conversation.checklist.bounds.contains(p)) {
+			conversation.checklist.toggle();
 			return;
 		}
 		if (stopButton.contains(p)) {
@@ -3791,6 +3815,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			suggestionScroll = Math.max(0, Math.min(maxScroll, suggestionScroll - amount));
 			return;
 		}
+		if (conversation.checklist.bounds.contains(p)) {
+			conversation.checklist.scroll(amount);
+			return;
+		}
 		if (composerRect.contains(p)) {
 			int step = inputFm == null ? 20 : inputFm.getHeight();
 			inputScrollOffset = Math.max(0, Math.min(maxInputScrollOffset, inputScrollOffset - amount * step));
@@ -3990,6 +4018,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		case KeyEvent.VK_Y:
 			if (command && !mac) {
 				redo();
+			}
+			break;
+
+		case KeyEvent.VK_J:
+			if (command && shift && !conversation.checklist.bounds.isEmpty()) {
+				conversation.checklist.toggle();
+				e.consume();
 			}
 			break;
 
@@ -4247,6 +4282,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 					+ "what you mean; paste an image to attach it too.\n"
 					+ "- Enter sends, Shift+Enter adds a line, Up recalls earlier messages.\n"
 					+ "- Esc dismisses suggestions, clears the input, or stops a running agent.\n"
+					+ "- Click the progress bar or press Cmd/Ctrl+Shift+J to toggle the checklist.\n"
 					+ "- Click a tool call to see its arguments and result; click a project badge to open it.");
 			ChatMessage message = conversation.getMessage(id);
 			if (message != null) {
@@ -4362,6 +4398,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		private String draft = "";
 		/** Snips attached to the unsent draft. */
 		final List<File> draftImages = new CopyOnWriteArrayList<>();
+		volatile AgentChecklist checklist = new AgentChecklist();
 		private volatile boolean running;
 		private volatile boolean stopping;
 		private volatile long runStartedAt;
@@ -4380,6 +4417,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		/** Marks a run as started or finished; finishing also clears the stop request. */
 		public void setRunning(boolean running) {
 			if (running && !this.running) {
+				checklist = new AgentChecklist();
 				runStartedAt = System.currentTimeMillis();
 			}
 			this.running = running;
@@ -4815,7 +4853,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	}
 
 	/** What a new chat replaced: enough to put the old conversation back. */
-	private record ClearedChat(List<ChatMessage> messages, String configDir, String configLabel) {
+	private record ClearedChat(List<ChatMessage> messages, String configDir, String configLabel, AgentChecklist checklist) {
 	}
 
 	/**
@@ -4859,6 +4897,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		conversation.beforeNewChat = null;
 		conversation.claudeConfigDir = previous.configDir();
 		conversation.claudeConfigLabel = previous.configLabel();
+		conversation.checklist = previous.checklist();
 		messages.addAll(previous.messages());
 		clearMessageHistory();
 		for (ChatMessage message : messages) {
@@ -4879,8 +4918,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 		if (!messages.isEmpty()) {
 			conversation.beforeNewChat = new ClearedChat(List.copyOf(messages), conversation.claudeConfigDir,
-					conversation.claudeConfigLabel);
+					conversation.claudeConfigLabel, conversation.checklist);
 		}
+		conversation.checklist = new AgentChecklist();
 		messages.clear();
 		clearMessageHistory();
 		view.scrollPos = view.scrollTarget = 0;
@@ -6219,6 +6259,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	}
 
 	public void importMessages(JSONArray messagesArray) {
+		if (!conversation.isRunning()) conversation.checklist = new AgentChecklist();
 		messages.clear();
 		for (int i = 0; i < messagesArray.length(); i++) {
 			messages.add(readMessage(messagesArray.getJSONObject(i), i));

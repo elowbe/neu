@@ -10,6 +10,7 @@ import java.util.function.Predicate;
 import com.neoloom.gui.AIChatDisplay.ChatMessage;
 import com.neoloom.gui.AIChatDisplay.ChatMessage.MessageRole;
 import com.neoloom.gui.AIChatDisplay.ChatMessage.MessageState;
+import com.neoloom.mcp.AgentTodos;
 import com.neoloom.mcp.McpAgent;
 import com.neoloom.mcp.NeuMcpAgentService;
 
@@ -45,6 +46,11 @@ public final class McpAgentChatListener implements McpAgent.Listener {
 		this.session = session;
 		this.chat = chat;
 		this.limitCheck = limitCheck;
+	}
+
+	@Override
+	public AgentTodos todos() {
+		return chat.checklist.todos;
 	}
 
 	@Override
@@ -91,6 +97,7 @@ public final class McpAgentChatListener implements McpAgent.Listener {
 	@Override
 	public synchronized void onToolCall(String tool, String argumentsPreview) {
 		closeText();
+		if (AgentTodos.TOOL.equals(tool)) return;
 		String content = "Tool: " + tool + (argumentsPreview == null || argumentsPreview.isBlank()
 				|| argumentsPreview.equals("{}") ? "" : "\n" + argumentsPreview);
 		String id = chat.addStreamingMessage(MessageRole.SYSTEM, content);
@@ -109,6 +116,7 @@ public final class McpAgentChatListener implements McpAgent.Listener {
 
 	@Override
 	public synchronized void onToolResult(String tool, boolean isError, String text, List<String> media) {
+		if (AgentTodos.TOOL.equals(tool)) return;
 		ToolDetails.Result data = ToolDetails.Result.capture(text, media, session == null ? null : session.outputFolder(),
 				session == null ? null : session::toolOutput);
 		String resultPreview = McpAgent.excerpt(data.text(), McpAgent.TRACE_RESULT_CHARS);

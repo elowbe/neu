@@ -47,6 +47,7 @@ public final class NeuMcpAgentService {
 	private final Supplier<String> ollamaUrl;
 	private final Set<String> cancelledTokens = ConcurrentHashMap.newKeySet();
 	private final Map<String, Session> sessionsByToken = new ConcurrentHashMap<>();
+	private final Map<String, AgentTodos> todosByToken = new ConcurrentHashMap<>();
 	private final BlenderBridge blender = new BlenderBridge();
 	private McpServer server;
 	/** Names the user's agent tools are published under, so a refresh can replace them. */
@@ -70,6 +71,7 @@ public final class NeuMcpAgentService {
 	public synchronized String ensureStarted() throws IOException {
 		if (server == null) {
 			McpServer created = new McpServer("neu", "Neu", SERVER_VERSION, SERVER_INSTRUCTIONS);
+			created.addTool(AgentTodos.tool(todosByToken::get));
 			toolOutputs = new ToolOutputs(sessionsByToken::get, this::graphFolder);
 			NeuMcpTools.GraphHost graphs = new NeuMcpTools.GraphHost() {
 				@Override
@@ -202,13 +204,15 @@ public final class NeuMcpAgentService {
 		}
 	}
 
-	private synchronized String issueToken(Session session) {
+	private synchronized String issueToken(Session session, AgentTodos todos) {
 		String token = server.issueToken();
 		sessionsByToken.put(token, session);
+		if (todos != null) todosByToken.put(token, todos);
 		return token;
 	}
 
 	private synchronized void revokeToken(String token) {
+		todosByToken.remove(token);
 		sessionsByToken.remove(token);
 		if (server != null) {
 			server.revokeToken(token);
@@ -309,6 +313,7 @@ public final class NeuMcpAgentService {
 		String run(McpAgent agent, String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
 				String message, List<Path> images, McpAgent.Listener listener) throws Exception {
 			String endpoint = ensureStarted();
+			AgentTodos todos = listener == null ? null : listener.todos();
 			synchronized (this) {
 				if (currentToken != null) {
 					throw new IllegalStateException("The agent is already running in this tab.");
@@ -317,7 +322,7 @@ public final class NeuMcpAgentService {
 				NeuProject project = graph == null ? null : Submodules.projectOf(graph);
 				runResources = project == null ? null : project.resDir().toPath();
 				fullVideo = usesCodexVideo(model);
-				currentToken = issueToken(this);
+				currentToken = issueToken(this, todos);
 			}
 			String token = currentToken;
 			try {
@@ -328,6 +333,7 @@ public final class NeuMcpAgentService {
 					McpAgent.Request request = new McpAgent.Request(model, reasoningEffort,
 							AgentGuidance.withCustomInstructions(
 									systemPrompt(runResources != null, blender.isListening(), blender.address())
+											+ (todos == null ? "" : AgentTodos.INSTRUCTIONS)
 											+ customToolsPrompt(customTools)),
 							ProjectAgentContext.describe(graph) + buildPrompt(chatlog, message, images, fullVideo),
 							endpoint, token, () -> stopRequested, boundConfigDir,
