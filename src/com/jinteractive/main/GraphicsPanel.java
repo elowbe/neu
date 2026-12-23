@@ -96,6 +96,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 	public boolean drawGrid = true;
 	private InputController input = new InputController(this);
 	private final InputSource gameInput = new InputSource();
+	private final DisplaySleep displaySleep = new DisplaySleep(this);
 
 	/** Panel-scoped graph input. A canvas has its own source for focus and playtesting. */
 	public InputSource getGameInput() {
@@ -309,6 +310,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 
 			@Override public void focusLost(FocusEvent event) {
 				gameInput.setFocused(false);
+				displaySleep.update(false);
 				if (Display.getFocused() instanceof CanvasDisplay canvas && canvas.graphicsPanel == GraphicsPanel.this)
 					canvas.clearInput();
 			}
@@ -791,6 +793,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 	public void stop() {
 		// new Exception().printStackTrace();
 		gameRunning = false;
+		displaySleep.update(false);
 
 		// System.out.println("threads sent stop signal");
 //		while(!tickStop || !drawStop) {
@@ -1387,6 +1390,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 		} catch (Exception e) {
 			e.printStackTrace();
 		}
+		boolean keepDisplayAwake = false;
 		try {
 
 //			for (int c = cameras.size() - 1; c >= 0; c--) {
@@ -1416,6 +1420,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 						display.graphicsPanel = this;
 						long time = System.currentTimeMillis();
 						display.tick(delta);
+						keepDisplayAwake = keepDisplayAwake || display.requestsDisplayAwake();
 					} else {
 						removeDisplay(display);
 					}
@@ -1440,6 +1445,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 			e.printStackTrace();
 			// StackTraceUtils.deepSanitize(e).printStackTrace();
 		}
+		displaySleep.update(keepDisplayAwake);
 		getCamera().tick(delta);
 		cameras.get(0).canZoom = true;
 		cameras.get(0).canPan = true;

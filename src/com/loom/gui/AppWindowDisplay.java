@@ -18,6 +18,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
@@ -148,6 +149,7 @@ public class AppWindowDisplay extends Column {
 	// Mode
 	private volatile WindowMode mode = WindowMode.WINDOWED;
 	private final AtomicReference<WindowMode> pendingMode = new AtomicReference<>();
+	private final AtomicBoolean closeRequested = new AtomicBoolean();
 	private volatile boolean pendingMinimizeToggle;
 	private WindowMode modeBeforeFullscreen = WindowMode.WINDOWED;
 	private WindowMode fullscreenKind = WindowMode.BORDERLESS;
@@ -359,6 +361,29 @@ public class AppWindowDisplay extends Column {
 	/** True when the OS window is this window (built apps). */
 	public boolean isFrameHosted() {
 		return frameHost != null;
+	}
+
+	/** Close like the title bar, even when requested from a canvas render thread. */
+	public void requestClose() {
+		if (!closeRequested.compareAndSet(false, true)) {
+			return;
+		}
+		SwingUtilities.invokeLater(() -> {
+			if (isDestroyed()) {
+				return;
+			}
+			if (isFrameHosted()) {
+				graphicsPanel.onWindowClose();
+			} else {
+				destroy();
+			}
+		});
+	}
+
+	@Override
+	protected boolean hasDisplayFocus() {
+		// A built app owns the whole frame, even before a control takes keyboard focus.
+		return !minimized && (isFrameHosted() || of(getFocused()) == this);
 	}
 
 	// ------------------------------------------------------------------

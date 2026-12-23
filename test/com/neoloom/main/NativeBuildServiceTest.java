@@ -22,6 +22,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import com.loom.graph.Graph;
+import com.loom.graph.nodes.UiWindowNode;
 import com.neoloom.main.NativeBuildService.BuildRequest;
 import com.neoloom.main.NativeBuildService.BuildTarget;
 import com.neoloom.main.NativeBuildService.Capabilities;
@@ -90,7 +91,9 @@ public final class NativeBuildServiceTest {
 		Path work = Files.createTempDirectory("neu-graph-runtime-");
 		try {
 			Path jar = work.resolve("Runtime.jar");
-			String graph = new Graph().toJSON().toString();
+			Graph project = new Graph();
+			new UiWindowNode(project).properties.put("quick_keep-display-awake", true);
+			String graph = project.toJSON().toString();
 			GraphRuntimeJarBuilder.build(graph, jar);
 			try (JarFile runtime = new JarFile(jar.toFile())) {
 				check(GraphAppLauncher.class.getName()
@@ -100,6 +103,7 @@ public final class NativeBuildServiceTest {
 						StandardCharsets.UTF_8)), "graph runtime must embed the built graph as app.neu");
 				for (String entry : new String[] { "com/neoloom/runtime/GraphAppLauncher.class",
 						"com/loom/graph/Graph.class", "com/loom/graph/nodes/", "com/jinteractive/main/GraphicsPanel.class",
+						"com/jinteractive/main/DisplaySleep.class", "org/lwjgl/system/windows/Kernel32.class",
 						"org/json/JSONObject.class", "com/formdev/flatlaf/FlatLaf.class", "groovy/lang/GroovyShell.class",
 						"io/github/classgraph/ClassGraph.class", "GeistMono-Medium.ttf", "META-INF/neu/LICENSE",
 						"linux/x64/org/lwjgl/liblwjgl.so", "windows/x64/org/lwjgl/lwjgl.dll",

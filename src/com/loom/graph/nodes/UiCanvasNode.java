@@ -22,8 +22,10 @@ import com.loom.graph.Attribute;
 import com.loom.graph.BaseUINode;
 import com.loom.graph.Graph;
 import com.loom.graph.IOState;
+import com.loom.gui.AppWindowDisplay;
 import com.loom.gui.LoomUiTheme;
 
+import groovy.lang.Closure;
 import groovy.lang.GroovyShell;
 import groovy.lang.Script;
 
@@ -53,6 +55,7 @@ public class UiCanvasNode extends BaseUINode {
                 + "while the canvas holds the capture, movement arrives as mouseDX/mouseDY without stopping at the screen edge, "
                 + "and Escape releases it (showing the cursor again). "
                 + "As the only content of a UiWindow (fill-canvas) the canvas fills the window and follows resize, maximize and full screen. "
+                + "Call closeWindow() to close the containing UiWindow or quit the exported app from its main window. "
                 + "The default script value documents the full API. Callback and shader compile errors go to exception_log "
                 + "(line numbers are script lines) and GPU errors are also shown on the canvas.";
     }
@@ -206,6 +209,17 @@ public class UiCanvasNode extends BaseUINode {
 				graphics.drawRoundRect(0, 0, bounds.getWidth() - 1, bounds.getHeight() - 1, 12, 12);
 			}
 		};
+		if (script != null) {
+			script.setProperty("closeWindow", new Closure<Void>(script) {
+				public Void doCall() {
+					AppWindowDisplay window = AppWindowDisplay.of(display);
+					if (window != null) {
+						window.requestClose();
+					}
+					return null;
+				}
+			});
+		}
 		Object captureValue = getAttribute("mouse-capture").getValue();
 		display.mouseCapture = CanvasDisplay.MouseCapture.parse(captureValue, CanvasDisplay.MouseCapture.OFF);
 		if (CanvasDisplay.MouseCapture.parse(captureValue, null) == null && captureValue != null
@@ -233,7 +247,7 @@ public class UiCanvasNode extends BaseUINode {
 				setProperty("uiWidth", display.bounds.getWidth());
 				setProperty("uiHeight", display.bounds.getHeight());
 				setProperty("uiDisplay", display);
-				setProperty("uiWindow", com.loom.gui.AppWindowDisplay.of(display));
+				setProperty("uiWindow", AppWindowDisplay.of(display));
 				setProperty("globals", UiCanvasNode.this.getGraph().globalStorage);
 				setProperty("input", display.getInput());
 				setProperty("mouseX", mouseX);
@@ -452,6 +466,8 @@ public class UiCanvasNode extends BaseUINode {
 			//   pointerLocked     : true while the canvas has captured the pointer
 			//   uiWindow          : the UiWindow holding this canvas (or null): uiWindow.mode = "borderless",
 			//                       uiWindow.toggleFullscreen(), uiWindow.toggleMaximized(), uiWindow.fullscreen
+			//   closeWindow()     : call from a callback to close this UiWindow in Neu or quit an exported
+			//                       app from its main window. Does nothing without a containing UiWindow.
 			// Mouse capture (first-person controls): set the node's mouse-capture to "click", or call
 			//   uiDisplay.requestPointerLock() / uiDisplay.exitPointerLock(). While captured the cursor is
 			//   hidden, mouseX/mouseY stay at the centre and mouseDX/mouseDY carry the movement; Escape

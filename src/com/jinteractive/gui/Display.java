@@ -29,7 +29,9 @@ public abstract class Display implements Serializable {
 	private static final long serialVersionUID = 1L;
 	public static boolean anyCanMove = true;
 	private static int idCount = 0;
-	private static Display focused, lastFocused, hovered;
+	private static volatile Display focused;
+	private static Display lastFocused, hovered;
+	private volatile boolean keepDisplayAwake;
 	public Box bounds;
 	public GraphicsPanel graphicsPanel;
 	private Display tether;
@@ -74,6 +76,30 @@ public abstract class Display implements Serializable {
 	public boolean isFocused() {
 
 		return focusable && getFocused() == this;
+	}
+
+	/** Prevent idle display sleep while this display or one of its children has focus. */
+	public void setKeepDisplayAwake(boolean keepDisplayAwake) {
+		this.keepDisplayAwake = keepDisplayAwake;
+	}
+
+	public boolean isKeepDisplayAwake() {
+		return keepDisplayAwake;
+	}
+
+	/** The panel separately checks that its OS window is in the foreground. */
+	public final boolean requestsDisplayAwake() {
+		return keepDisplayAwake && !sleeping && isEffectivelyVisible() && hasDisplayFocus();
+	}
+
+	protected boolean hasDisplayFocus() {
+		Display current = getFocused();
+		for (int depth = 0; current != null && depth < 128; depth++, current = current.getTether()) {
+			if (current == this) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public void setEnabled(boolean enabled) {
@@ -124,7 +150,8 @@ public abstract class Display implements Serializable {
 	}
 
 	public static Display getFocused() {
-		if (focused != null && !focused.isEffectivelyVisible()) {
+		Display current = focused;
+		if (current != null && !current.isEffectivelyVisible()) {
 			setFocused(null);
 		}
 		return focused;
@@ -664,11 +691,12 @@ public int waitFrames = 0;
 		if (!isEnabled() || isHovered() == false)
 			return;
 
-		if (focusable && (focused == null || !focused.isEnabled() || !focused.isHovered()
-				|| !focused.isEffectivelyVisible()
-				|| (canTakeFocus(focused) && isHovered())) && enabled) {
+		Display current = focused;
+		if (focusable && (current == null || !current.isEnabled() || !current.isHovered()
+				|| !current.isEffectivelyVisible()
+				|| (canTakeFocus(current) && isHovered())) && enabled) {
 
-			if (Display.focused == null || canTakeFocus(focused)) {
+			if (current == null || canTakeFocus(current)) {
 				takeFocus();
 			}
 		}
