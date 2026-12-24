@@ -129,15 +129,17 @@ public final class ProjectResourceAgentTest {
 		String details = call(client, "describe_node_type", new JSONObject().put("type", "UiCanvas"));
 		check(details.contains(CanvasExamples.PROJECT_CANVAS.trim()), "Canvas project guidance");
 		String examples = call(client, "magichand_reference", new JSONObject().put("query", "gpu canvas game"));
-		check(examples.contains("write_resource") && examples.contains("connect @source \"output\" @canvas \"script\"")
+		String pipeline = "gpu.pipelinedReadback = true";
+		check(examples.contains(pipeline) && examples.contains("write_resource") && examples.contains("connect @source \"output\" @canvas \"script\"")
 				&& !examples.contains("set @canvas \"script\""), "Canvas examples should use res/");
 		String driving = call(client, "magichand_reference", new JSONObject().put("query", "driving"));
-		check(driving.contains("canvas_example=\"driving\"") && driving.contains("models/car.json")
+		check(driving.contains(pipeline) && driving.contains("canvas_example=\"driving\"") && driving.contains("models/car.json")
 				&& !driving.contains("def ribbon("), "Expected a file inventory without the driving source");
-		for (String name : List.of("driving", "petals", "studio", "cube", "meteors", "life", "lens", "pbr")) {
+		for (String name : CanvasExamples.names()) {
 			String file = "canvas/" + name + ".groovy";
 			call(client, "write_resource", new JSONObject().put("path", "res/" + file).put("canvas_example", name));
-			check(Files.readString(res.resolve(file)).contains("void render(Gpu gpu)"), "Starter " + name);
+			String starter = Files.readString(res.resolve(file));
+			check(starter.contains("void render(Gpu gpu)") && starter.contains(pipeline), "Starter " + name);
 		}
 		checkResourceLayout(client, res);
 		String path = "res/canvas/scene.groovy";

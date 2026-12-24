@@ -127,13 +127,18 @@ public abstract class Display implements Serializable {
 	}
 
 	public Display(GraphicsPanel panel, Camera camera, Box bounds) {
-		this.id = idCount;
-		idCount++;
+		this(panel, camera, bounds, true);
+	}
+
+	/** A subclass constructed on a graph worker may need to finish initialization before addDisplay. */
+	protected Display(GraphicsPanel panel, Camera camera, Box bounds, boolean register) {
+		this();
 		this.bounds = bounds;
 		resizeDisplayImage();
 		this.graphicsPanel = panel;
 		setCamera(camera);
-		panel.addDisplay(this);
+		if (register)
+			panel.addDisplay(this);
 	}
 
 	public void resizeDisplayImage() {

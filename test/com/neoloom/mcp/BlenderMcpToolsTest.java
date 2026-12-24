@@ -109,6 +109,8 @@ public final class BlenderMcpToolsTest {
 						"res/models/tri.stl").put("objects", new JSONArray().put(quoted)), TIMEOUT);
 				check(!exported.isError() && exported.text().contains("1 parts, 1 triangles")
 						&& exported.text().contains("Res.file('res/models/tri.stl')"), "export: " + exported.text());
+				check(exported.text().contains("gpu.pipelinedReadback = true") && exported.text().contains("pbr.draw(model"),
+						"Export guidance uses the real-time canvas defaults");
 				check(Files.isRegularFile(res.resolve("models/tri.stl")), "file copied into res/models");
 				JSONObject sent = lastParams(received);
 				check(sent.getJSONArray("objects").getString(0).equals(quoted), "names reach Python intact");

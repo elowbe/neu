@@ -1,6 +1,7 @@
 import com.neoloom.runtime.Res
 @Field def parts = []
 void setup(Gpu gpu){
+    gpu.pipelinedReadback = true
     gpu.resolutionScale=1.5d
     gpu.clearColor=[0.22,0.17,0.34]
     for (p in Res.json('res/canvas/scene/models/bear.json').parts) {

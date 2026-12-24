@@ -105,6 +105,7 @@ Mesh loft(Gpu gpu, rows, double power=.48d) {
 }
 
 void setup(Gpu gpu) {
+    gpu.pipelinedReadback = true
     gpu.resolutionScale=1.4d
     def data=ribbon(320)
     road=gpu.mesh('position:3 lane:2',data[0],data[1])

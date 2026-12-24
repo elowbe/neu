@@ -4,6 +4,7 @@ import groovy.transform.Field
 @Field Instances bodies
 @Field def game = Res.script('res/canvas/scene/logic/game.groovy')
 void setup(Gpu gpu){
+  gpu.pipelinedReadback = true
   sky = gpu.shader(Res.text('res/canvas/scene/shaders/sky.frag'))
   sprite = gpu.shader(Res.text('res/canvas/scene/shaders/sprite.vert'), Res.text('res/canvas/scene/shaders/sprite.frag'))
   bodies = gpu.instances("body:3 color:3", [])

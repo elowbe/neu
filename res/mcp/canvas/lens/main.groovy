@@ -5,6 +5,7 @@ import groovy.transform.Field
 @Field Object shownImage
 
 void setup(Gpu gpu){
+  gpu.pipelinedReadback = true
   lens = gpu.shader(Res.text('res/canvas/scene/shaders/lens.frag'))
 }
 

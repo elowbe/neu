@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -14,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import com.jinteractive.input.Controller;
 import com.jinteractive.input.GameInput;
@@ -28,6 +30,33 @@ import groovy.lang.Script;
 
 /** Runs the actual agent example. Pass -Ddriving.frame=path.png to also test OpenGL 4.0. */
 public final class CanvasExamplesTest {
+	@Test
+	void standaloneGpuExamples() throws Throwable {
+		checkStandalone(resource("driving.groovy"));
+		// MagicHand stores Groovy as one escaped string, on a canvas or a connected Text node.
+		for (String line : resource("magichand-examples.txt").lines().toList()) {
+			if (!line.contains("void render(Gpu gpu)")) continue;
+			String command = line.startsWith("set @canvas") ? "set @canvas \"script\" " : "set ";
+			String quoted = line.substring(line.indexOf(command) + command.length());
+			checkStandalone((String) new JSONTokener(quoted).nextValue());
+		}
+	}
+
+	private static String resource(String name) throws IOException {
+		try (var in = CanvasExamplesTest.class.getResourceAsStream("/mcp/" + name)) {
+			return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+		}
+	}
+
+	private static void checkStandalone(String source) throws Throwable {
+		check(source.contains("gpu.pipelinedReadback = true"), "Missing pipeline in " + source.lines().findFirst());
+		Script script = compileSource(source);
+		if (System.getProperty("driving.frame") != null) {
+			script.setProperty("globals", new HashMap<>(Map.of("celebrate_trigger", true)));
+			render(script);
+		}
+	}
+
 	@Test
 	void regression() throws Throwable {
 		Path work = Files.createTempDirectory("neu-starters");
@@ -167,10 +196,14 @@ public final class CanvasExamplesTest {
 	}
 
 	private static Script compile(String name) throws IOException {
+		return compileSource(Res.text("res/examples/" + name + ".groovy"));
+	}
+
+	private static Script compileSource(String source) {
 		Script script = new GroovyShell().parse("import java.awt.*; import java.awt.event.*; "
 				+ "import com.jinteractive.gui.*; import com.jinteractive.main.*; import com.jinteractive.math.*; "
 				+ "import com.loom.graph.*; import com.loom.*; import com.loom.gpu.*; import groovy.transform.Field;\n"
-				+ Res.text("res/examples/" + name + ".groovy"));
+				+ source);
 		script.setProperty("globals", new HashMap<>());
 		script.setProperty("keysDown", Set.of());
 		script.setProperty("input", GameInput.EMPTY);
@@ -181,7 +214,10 @@ public final class CanvasExamplesTest {
 	}
 
 	private static BufferedImage render(Script script) throws Throwable {
-		try (var renderer = new CanvasGpuRenderer(g -> script.invokeMethod("setup", g),
+		try (var renderer = new CanvasGpuRenderer(g -> {
+			script.invokeMethod("setup", g);
+			check(g.isPipelinedReadback(), "Canvas setup must enable pipelined readback");
+		},
 				g -> script.invokeMethod("render", g), message -> { throw new AssertionError(message); })) {
 			var frame = renderer.frame(960, 600, 0, 0, false, 15000);
 			check(frame != null, "Missing first frame");

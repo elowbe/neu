@@ -127,7 +127,9 @@ public final class CanvasGpuRenderer implements AutoCloseable {
 			gpu.endFrame();
 			report(gpu.drainErrors(), "render");
 		}
-		return gpu.readScreen(target);
+		BufferedImage image = gpu.readScreen(target);
+		report(gpu.drainErrors(), "readback");
+		return image;
 	}
 
 	private void call(Hook hook) throws Exception {

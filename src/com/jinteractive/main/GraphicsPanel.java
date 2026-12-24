@@ -689,11 +689,23 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 		tickStop = true;
 	}
 
+	/**
+	 * Keep the render cadence anchored when a frame misses its slot by a few
+	 * milliseconds. Bound the correction to a quarter frame, and start fresh
+	 * after a stall. Simulation deltas still use actual elapsed time.
+	 */
+	static long nextRenderDeadline(long start, long previousDeadline, long period) {
+		long late = start - previousDeadline;
+		long correction = late > 0 && late < period ? Math.min(late, period / 4) : 0;
+		return start + period - correction;
+	}
+
 	public void startRenderLoop() {
 		long targetGameTime = (long) (1d / (Math.max(1, targetFPS) / 1e9d));
 
 		double gameTimeFactor = 1e-9d;
 		long frameStartTime = System.nanoTime();
+		long deadline = frameStartTime;
 		double previousTime = frameStartTime;
 		double frames = 0;
 		long elapsed = System.nanoTime();
@@ -720,7 +732,8 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 			presentFrame();
 			rendering = false;
 
-			awaitFrameDeadline(frameStartTime, targetGameTime);
+			deadline = nextRenderDeadline(frameStartTime, deadline, targetGameTime);
+			awaitFrameDeadline(frameStartTime, deadline - frameStartTime);
 
 			previousTime = frameStartTime;
 			frameStartTime = System.nanoTime();
@@ -734,6 +747,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 
 		double gameTimeFactor = 1e-9d;
 		long frameStartTime = System.nanoTime();
+		long deadline = frameStartTime;
 		double previousTime = frameStartTime;
 		double frames = 0;
 		long elapsed = System.nanoTime();
@@ -768,7 +782,8 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 			}
 			rendering = false;
 
-			awaitFrameDeadline(frameStartTime, targetGameTime);
+			deadline = nextRenderDeadline(frameStartTime, deadline, targetGameTime);
+			awaitFrameDeadline(frameStartTime, deadline - frameStartTime);
 
 			previousTime = frameStartTime;
 			frameStartTime = System.nanoTime();

@@ -55,13 +55,16 @@ final class CanvasExamples {
 		return result;
 	}
 
+	static final String GPU_PIPELINE = "For every real-time native UiCanvas, set gpu.pipelinedReadback = true "
+			+ "in setup(Gpu gpu) and keep it enabled when adapting examples. Let UiCanvas present each GPU frame.";
+
 	private static final String SOURCE_NODE = """
 			source = create ReadFile
 			set @source "filePath" "res/canvas/scene.groovy"
 			connect @source "output" @canvas "script"
 			""";
 
-	static final String PROJECT_CANVAS = """
+	static final String PROJECT_CANVAS = GPU_PIPELINE + "\n" + """
 			Project UiCanvas: keep the entry script small. Load each model, level, shader and behavior from \
 			its own res/ file. Write dependencies first, then the entry. Alternatively write_resource with \
 			canvas_example creates the entry and a sibling folder of editable files in one call. Use \

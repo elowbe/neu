@@ -10,6 +10,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import com.jinteractive.gui.CanvasDisplay;
+import com.jinteractive.gui.Display;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.main.GraphicsPanel;
 import com.loom.graph.Graph;
@@ -18,6 +19,12 @@ import com.loom.gui.AppWindowDisplay;
 class UiCanvasCloseTest {
 	private int appCloseCount;
 	private final GraphicsPanel panel = new GraphicsPanel(60) {
+		@Override public void addDisplay(Display display) {
+			// The render loop may access the mode as soon as the window is published.
+			if (display instanceof AppWindowDisplay window)
+				assertNotNull(window.getMode());
+			super.addDisplay(display);
+		}
 		@Override public void init() {}
 		@Override public void drawGui(Graphics2D g) {}
 		@Override public void draw(Graphics2D g) {}

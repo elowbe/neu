@@ -1,6 +1,7 @@
 import com.neoloom.runtime.Res
 @Field Texture petal
 void setup(Gpu gpu){
+    gpu.pipelinedReadback = true
     gpu.clearColor=[0.19,0.12,0.27]
     petal = Res.script('res/canvas/scene/art/petal.groovy').create(gpu)
 }

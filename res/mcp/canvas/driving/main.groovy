@@ -14,6 +14,7 @@ import com.neoloom.runtime.Res
 void tick(Float delta) { driver.tick(delta, input, globals) }
 
 void setup(Gpu gpu) {
+    gpu.pipelinedReadback = true
     if (!(track.samples instanceof Integer) || track.samples < 3 ||
         !(track.postInterval instanceof Integer) || track.postInterval < 1 || track.halfWidth <= 0)
         throw new IllegalArgumentException('Check samples, postInterval and halfWidth in tracks/club.json')

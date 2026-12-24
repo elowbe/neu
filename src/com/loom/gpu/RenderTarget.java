@@ -1,15 +1,10 @@
 package com.loom.gpu;
 
 import static org.lwjgl.opengl.GL11.*;
-import static org.lwjgl.opengl.GL12.GL_BGRA;
-import static org.lwjgl.opengl.GL12.GL_UNSIGNED_INT_8_8_8_8_REV;
 import static org.lwjgl.opengl.GL30.*;
 
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
-import java.nio.IntBuffer;
-
-import org.lwjgl.system.MemoryUtil;
 
 /**
  * An offscreen framebuffer: a color {@link Texture} plus a depth buffer. Render
@@ -75,30 +70,16 @@ public final class RenderTarget implements GpuResource {
 
 	/** Reads the target back to the CPU (slow: for picking or saving, not every frame). */
 	public BufferedImage toImage() {
-		return read(null, true);
-	}
-
-	BufferedImage read(BufferedImage reuse, boolean opaque) {
 		check();
-		int w = getWidth(), h = getHeight();
-		BufferedImage image = reuse != null && reuse.getWidth() == w && reuse.getHeight() == h ? reuse
-				: new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
-		int[] pixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
-		IntBuffer buffer = MemoryUtil.memAllocInt(w * h);
-		try {
-			glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-			glPixelStorei(GL_PACK_ALIGNMENT, 4);
-			glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, buffer);
-			gpu.rebindCurrent();
-			for (int y = 0; y < h; y++)
-				buffer.get(y * w, pixels, (h - 1 - y) * w, w);
-		} finally {
-			MemoryUtil.memFree(buffer);
-		}
-		if (opaque)
+		// A snapshot must be current even when the canvas has a transfer in flight.
+		// Preserve toImage()'s editable, opaque ARGB result.
+		try (CanvasReadback snapshot = new CanvasReadback()) {
+			BufferedImage image = snapshot.read(this, null, false);
+			int[] pixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
 			for (int i = 0; i < pixels.length; i++)
 				pixels[i] |= 0xFF000000;
-		return image;
+			return image;
+		}
 	}
 
 	private void check() {

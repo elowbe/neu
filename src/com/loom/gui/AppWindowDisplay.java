@@ -208,7 +208,9 @@ public class AppWindowDisplay extends Column {
 
 	private AppWindowDisplay(GraphicsPanel panel, Camera camera, String title, Number requestedX,
 			Number requestedY, boolean chromeVisible, Window frameHost) {
-		super(panel, camera);
+		// The render loop can draw a registered window immediately, even while
+		// the graph worker is still inside its superclass constructor.
+		super(panel, camera, false);
 		this.windowTitle = title == null ? "" : title;
 		this.requestedX = requestedX;
 		this.requestedY = requestedY;
@@ -226,6 +228,7 @@ public class AppWindowDisplay extends Column {
 		headerSpacer = this.chromeVisible
 				? SpaceDisplay.create(this, DEFAULT_WIDTH, HEADER_HEIGHT - (int) (spacing / 2))
 				: null;
+		panel.addDisplay(this);
 		if (headerSpacer != null) {
 			add(headerSpacer);
 		}

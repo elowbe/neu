@@ -37,7 +37,7 @@ final class DrawList {
 	TextureRef[] cmdTextures = new TextureRef[256];
 	int cmdCount;
 
-	// ---- uploads (pixel data lives in the upload arena)
+	// ---- uploads (immediate snapshots in the arena, stable frames staged directly)
 	final ArrayList<Upload> uploads = new ArrayList<Upload>();
 	final ArrayList<TextureRef> released = new ArrayList<TextureRef>();
 	long arena = NULL;
@@ -57,6 +57,7 @@ final class DrawList {
 		TextureRef texture;
 		int x, y, w, h;
 		long arenaOffset;
+		int[] framePixels;
 		/** Bytes per source row in the arena (tightly packed: w * bpp). */
 		int rowBytes;
 	}
@@ -190,5 +191,37 @@ final class DrawList {
 		u.arenaOffset = arenaAlloc((long) u.rowBytes * h);
 		uploads.add(u);
 		return u;
+	}
+
+	/** The canvas double-buffers its pixels and keeps the published array stable until submission. */
+	void addFrame(TextureRef tex, int[] pixels) {
+		Upload u = new Upload();
+		u.texture = tex;
+		u.w = tex.width;
+		u.h = tex.height;
+		u.rowBytes = u.w * Integer.BYTES;
+		u.framePixels = pixels;
+		uploads.add(u);
+	}
+
+	/** Append streamed frames after all immediate uploads, keeping Vulkan copy offsets aligned. */
+	long stagingBytes() {
+		long end = arenaUsed;
+		for (Upload u : uploads) {
+			if (u.framePixels != null) {
+				u.arenaOffset = (end + 15) & ~15L;
+				end = u.arenaOffset + (long) u.rowBytes * u.h;
+			}
+		}
+		return end;
+	}
+
+	void stage(long dst) {
+		if (arenaUsed > 0)
+			memCopy(arena, dst, arenaUsed);
+		for (Upload u : uploads) {
+			if (u.framePixels != null)
+				memIntBuffer(dst + u.arenaOffset, u.w * u.h).put(u.framePixels, 0, u.w * u.h);
+		}
 	}
 }

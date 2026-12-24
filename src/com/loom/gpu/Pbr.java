@@ -31,6 +31,7 @@ import groovy.lang.Closure;
  * &#64;Field Pbr pbr
  * &#64;Field Model car
  * void setup(Gpu gpu) {
+ *     gpu.pipelinedReadback = true
  *     pbr = gpu.pbr()
  *     pbr.environment("sky")       // or "studio", a Color, or Res.file('res/hdri/hall.hdr').path
  *     pbr.sun([0.5, 1, 0.3])       // toward the sun; casts soft shadows

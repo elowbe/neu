@@ -17,6 +17,7 @@ import com.jinteractive.gui.CanvasDisplay;
 import com.jinteractive.input.GameInput;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.math.Vector2D;
+import com.jinteractive.render.JGraphics2D;
 import com.loom.gpu.CanvasGpuRenderer;
 import com.loom.graph.Attribute;
 import com.loom.graph.BaseUINode;
@@ -43,7 +44,7 @@ import groovy.lang.Script;
 public class UiCanvasNode extends BaseUINode {
     {
         nodeDescription = "Real-time canvas for games, 3D renderers, simulations and custom interactive UI, driven by a Groovy script. "
-                + "Define render(Gpu gpu) (and setup(Gpu gpu) for one-time work) to draw every frame with GPU shaders "
+                + "For real-time rendering set gpu.pipelinedReadback = true in setup(Gpu gpu) and draw each frame in render(Gpu gpu) "
                 + "(OpenGL 4.0 / GLSL 400: fullscreen fragment shaders, meshes, 3D models from .glb/.gltf/.obj/.stl files, "
                 + "instancing, textures, render targets, "
                 + "ping-pong simulations, and gpu.pbr(): physically based rendering with metallic-roughness materials, "
@@ -156,6 +157,10 @@ public class UiCanvasNode extends BaseUINode {
 		Set<ButtonType> buttonsDown = ConcurrentHashMap.newKeySet();
 		Script script = null;
 		try {
+			// Groovy reads this once, before its first dynamic dispatch. The default
+			// 10,000 calls leaves frame callbacks unspecialized for almost three
+			// minutes at 60 Hz. Respect any explicit JVM setting.
+			System.getProperties().putIfAbsent("groovy.indy.optimize.threshold", "64");
 			GroovyShell shell = new GroovyShell();
 			script = shell.parse(IMPORTS + "\n" + (userScript == null ? "" : userScript));
 		} catch (Throwable e) {
@@ -318,7 +323,7 @@ public class UiCanvasNode extends BaseUINode {
 					Object interpolation = g2d.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
 					g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
 							RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-					g2d.drawImage(frame, 0, 0, cw, ch, null);
+					JGraphics2D.of(g2d).drawFrame(frame, 0, 0, cw, ch);
 					if (interpolation != null)
 						g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, interpolation);
 				}
@@ -480,15 +485,23 @@ public class UiCanvasNode extends BaseUINode {
 			// Errors go to the exception_log output (unique errors, script line numbers).
 			//
 			// ---- GPU rendering (games, 3D, simulations, shader art) ---------------------------
-			// Define setup(Gpu gpu) and/or render(Gpu gpu). They run on the canvas's OpenGL thread
+			// Initialize in setup(Gpu gpu) and draw in render(Gpu gpu). They run on the canvas's OpenGL thread
 			// (OpenGL 4.0 core, GLSL 400; "#version 400 core" is added when a shader has no #version).
 			// Each frame the screen is cleared (gpu.clearColor, gpu.autoClear = false to keep it),
 			// render() draws, and the result becomes the canvas background; draw(g2d) paints on top.
 			//   gpu.width/height (pixels), gpu.aspect, gpu.time, gpu.delta, gpu.frame, gpu.mouseX/mouseY
 			//   gpu.resolutionScale (render size multiplier), gpu.opaque (false keeps shader alpha)
+			//   Set gpu.pipelinedReadback = true in setup to overlap frame transfer and rendering.
+			//   Keep input and HUD live. For labels attached to moving objects, declare @Field Gpu canvasGpu,
+			//   assign canvasGpu = gpu in setup and save camera and object positions each render.
+			//   In draw use the previous render's state when canvasGpu?.readbackDelayed is true.
+			//   Otherwise use the current render's state, including on the first frame and after resize.
 			// Illustrated 2D: bake paths, gradients or text once in setup. @Field is imported.
 			//   @Field Texture dot
-			//   void setup(Gpu gpu){ dot=gpu.art(128,128){ g -> g.color=Color.PINK; g.fillOval(2,2,124,124) } }
+			//   void setup(Gpu gpu){
+			//       gpu.pipelinedReadback = true
+			//       dot=gpu.art(128,128){ g -> g.color=Color.PINK; g.fillOval(2,2,124,124) }
+			//   }
 			//   void render(Gpu gpu){ gpu.sprite(dot,gpu.width/2,gpu.height/2,60,60,0,0.9) }
 			//   gpu.sprite(tex,centerX,centerY,width,height[,clockwiseRadians,opacity])
 			//   gpu.sprites(tex, [[x,y,w,h,angle,alpha], ...]) batches one texture per call, in painter order.
@@ -517,7 +530,10 @@ public class UiCanvasNode extends BaseUINode {
 			// ambient occlusion, contact shadows, MSAA, HDR bloom and tone mapping, all on by default; fog,
 			// depth of field and color grading on request. Meters, +Y up. Keep pbr in a @Field; settings persist.
 			//   @Field Pbr pbr
-			//   void setup(Gpu gpu){ pbr=gpu.pbr(); pbr.environment("sky"); pbr.sun([0.5,1,0.3]) }
+			//   void setup(Gpu gpu){
+			//       gpu.pipelinedReadback = true
+			//       pbr=gpu.pbr(); pbr.environment("sky"); pbr.sun([0.5,1,0.3])
+			//   }
 			//   void render(Gpu gpu){
 			//       pbr.camera(Mat4.lookAt(0,1.5,5, 0,0.5,0, 0,1,0))     // or pbr.lookAt(ex,ey,ez, tx,ty,tz)
 			//       pbr.render {                                       // collect draws, then shade them all
@@ -539,7 +555,7 @@ public class UiCanvasNode extends BaseUINode {
 			//   Use position:3 normal:3 uv:2 triangles with matching normals and UVs along shared edges.
 			//   The red channel controls displacement. White rises by heightScale in object units.
 			//   Use 1..64 segments per triangle edge. Start low on dense meshes as cost grows quadratically.
-			//   For cheaper parallax occlusion mapping, omit tessellation or set it to 0. The outline stays flat.
+			//   If parallax occlusion mapping is requested, set tessellation to 0. The outline stays flat.
 			//   Parallax heightScale uses texture-tile units (0.05 default). parallaxShadows: false skips self-shadowing.
 			//   Layers: clearcoat 0..1 + clearcoatRoughness (0.05) for car paint, lacquer, coated plastic;
 			//   sheen (color, or a number for white) + sheenRoughness (0.5) for velvet, cloth, felt.
@@ -604,6 +620,7 @@ public class UiCanvasNode extends BaseUINode {
 			// Example (animated GPU background + 2D HUD):
 			// @groovy.transform.Field Shader bg
 			// void setup(Gpu gpu) {
+			//     gpu.pipelinedReadback = true
 			//     bg = gpu.shader('''
 			//         in vec2 uv; out vec4 fragColor; uniform float uTime;
 			//         void main() { fragColor = vec4(0.5 + 0.5 * cos(uTime + uv.xyx + vec3(0, 2, 4)), 1.0); }''')

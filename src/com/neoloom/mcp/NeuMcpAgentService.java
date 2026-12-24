@@ -474,6 +474,7 @@ public final class NeuMcpAgentService {
 			+ "Read the graph with get_graph, edit it with run_magichand (see magichand_reference), and test it "
 			+ "with run_graph; inspect full output values and images with get_terminal_value. Test UI the graph builds by running it with keep_running, then using ui_snapshot, "
 			+ "ui_screenshot, ui_record_video, ui_click, ui_type, ui_press_key, ui_playtest, ui_scroll and ui_drag. Use wait to pause until a node finishes (node_id), a terminal gets a value (node_id + terminal), or for a few seconds. Installed custom modules are listed by list_modules and described by describe_module. "
+			+ CanvasExamples.GPU_PIPELINE + " "
 			+ "For native controls see describe_node_type UiCanvas and InputAction. ui_playtest can simulate controllers. "
 			+ "For ML imports use inspect_model_repo, resolve_model_files, stage_model_module, validate_model_module, "
 			+ "test_model_module, model_job and publish_model_module. Keep inference files independent of res/. "
@@ -533,7 +534,7 @@ public final class NeuMcpAgentService {
 				""" : """
 				Outside a project use literal Text outputs for static content and set UiCanvas script directly \
 				with MagicHand. Do not create or assume res/.
-				""", AgentGuidance.QUALITY);
+				""", AgentGuidance.QUALITY, CanvasExamples.GPU_PIPELINE);
 	}
 
 	private static final String SYSTEM_PROMPT = """
@@ -686,11 +687,15 @@ public final class NeuMcpAgentService {
 
 			Native Neu graphics only (never for web apps): for games, 3D scenes and renderers, physics or particle simulations, animated \
 			or interactive shader art, visualizers and anything else that redraws every frame, use one UiCanvas \
-			and render on the GPU from its script. setup(Gpu gpu) compiles shaders and creates meshes, \
+			and render on the GPU from its script. %s Keep intermediate passes on the GPU and avoid \
+			per-frame toImage() calls. setup(Gpu gpu) compiles shaders and creates meshes, \
 			textures and render targets once; render(Gpu gpu) draws each frame with GLSL 400 shaders \
 			(fullscreen passes, meshes, instancing for many sprites or particles, ping-pong targets for \
 			simulations); tick(delta) updates game state; draw(Graphics2D g2d) paints the HUD, text and menus on \
-			top of the GPU frame. Read input, mouseX, mouseY, keysDown and buttonsDown. Call describe_node_type \
+			top of the GPU frame. Keep input and HUD live. For labels on moving objects, declare @Field Gpu \
+			canvasGpu and assign canvasGpu = gpu in setup. In draw, use the previous render's camera and \
+			positions when canvasGpu?.readbackDelayed is true, otherwise use the current render's. \
+			Read input, mouseX, mouseY, keysDown and buttonsDown. Call describe_node_type \
 			UiCanvas for the full Gpu API, and magichand_reference with a query such as 'gpu canvas game' for \
 			worked examples, before writing the script. Render all 3D with gpu.pbr() unless the user asks \
 			otherwise (see below). Use shaders in the canvas whenever the canvas draws something heavy: \
@@ -738,7 +743,7 @@ public final class NeuMcpAgentService {
 			For rock, terrain, masonry and other relief, use PBR with tessellation. Explicitly set heightTexture \
 			and tessellation together. Use 8–16 segments per triangle edge on coarse meshes, fewer on dense \
 			meshes. Scale heightScale to the asset in object units. Check the silhouette and cast shadows at \
-			a grazing angle. Reserve parallax (tessellation: 0) for a user request or a performance fallback. \
+			a grazing angle. Reserve parallax (tessellation: 0) for a user request. \
 			Models from gpu.model keep their glTF materials and maps. Give each surface a deliberate material: \
 			metals metallic 1 with their tint as color, everything else metallic 0; vary roughness. \
 			Ambient occlusion, contact shadows and MSAA anti-aliasing are on by default: leave them on, and set \

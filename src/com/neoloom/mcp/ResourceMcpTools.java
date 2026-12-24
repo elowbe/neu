@@ -230,7 +230,7 @@ public final class ResourceMcpTools {
 						+ "Writes persist independently of graph undo. Use the returned path in graph file inputs.",
 				schema(new JSONObject().put("path", prop("string", "Project path such as res/web/index.html."))
 						.put("content", prop("string", "Complete UTF-8 file text."))
-						.put("canvas_example", prop("string", "Create a new .groovy entry and a sibling folder of model, shader and logic files. Customize with "
+						.put("canvas_example", prop("string", "Create a .groovy entry with pipelined GPU readback enabled and a sibling folder of model, shader and logic files. Customize with "
 								+ "patch_resource. Inspect via magichand_reference or read_file.").put("enum", CanvasExamples.names()))
 						.put("from_terminal", schema(new JSONObject()
 								.put("node_id", prop("integer", "Open graph node ID from get_graph."))

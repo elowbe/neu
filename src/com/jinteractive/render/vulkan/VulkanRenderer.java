@@ -938,9 +938,10 @@ final class VulkanRenderer {
 				ensureVertexCapacity(f, vbytes);
 				memCopy(dl.vertices, f.vertexMapped, vbytes);
 			}
-			if (dl.arenaUsed > 0) {
-				ensureStagingCapacity(f, dl.arenaUsed);
-				memCopy(dl.arena, f.stagingMapped, dl.arenaUsed);
+			long stagingBytes = dl.stagingBytes();
+			if (stagingBytes > 0) {
+				ensureStagingCapacity(f, stagingBytes);
+				dl.stage(f.stagingMapped);
 			}
 
 			VkCommandBuffer cmd = f.cmd;

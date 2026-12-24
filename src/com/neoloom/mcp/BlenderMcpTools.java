@@ -104,8 +104,8 @@ public final class BlenderMcpTools {
 				annotations(true), this::view, this::available));
 
 		server.addTool(new Tool("blender_export", "Export from Blender",
-				"Exports objects from Blender as a model file for a UiCanvas to load with gpu.model(path) and draw "
-						+ "with gpu.render. Use .glb (materials and textures in one file); .obj (with .mtl and "
+				"Exports objects from Blender as a model file for a UiCanvas to load with gpu.model(path) in setup "
+						+ "and draw with pbr.draw inside pbr.render. Use .glb (materials and textures in one file); .obj (with .mtl and "
 						+ "textures beside it) and .stl (shape only) also work. Converts to Y-up and applies "
 						+ "modifiers, then loads the file the way the canvas will and reports its parts, "
 						+ "triangles and size. In a Neu project the path must be under res/, e.g. "
@@ -223,10 +223,11 @@ public final class BlenderMcpTools {
 			if (result != null)
 				text.append("\nBlender: ").append(result);
 			text.append("\nAs loaded by gpu.model: ").append(inspected);
-			text.append("\nLoad it in a UiCanvas with gpu.model(")
+			text.append("\n").append(CanvasExamples.GPU_PIPELINE)
+					.append(" In setup initialize pbr = gpu.pbr() and model = gpu.model(")
 					.append(projectResources.apply(context.token()) != null ? "Res.file('" + path + "').path"
 							: "'" + target.toString().replace("\\", "/") + "'")
-					.append(") and draw it with gpu.render(model, view, model.fitOnGround(size)).");
+					.append("). After setting the camera, draw with pbr.render { pbr.draw(model, model.fitOnGround(size)) }.");
 			return ToolResult.ok(text.toString());
 		} finally {
 			deleteTree(dir);
