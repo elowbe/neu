@@ -1567,6 +1567,7 @@ public final class Pbr implements GpuResource {
 	public void delete() {
 		if (deleted)
 			return;
+		gpu.checkDeleteThread();
 		deleted = true;
 		freeResources();
 		gpu.forget(this);

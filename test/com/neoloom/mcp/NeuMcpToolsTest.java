@@ -132,7 +132,7 @@ public final class NeuMcpToolsTest {
 			String pipeline = "gpu.pipelinedReadback = true";
 			check(NeuMcpAgentService.SERVER_INSTRUCTIONS.contains(pipeline), "MCP canvas pipeline default");
 			for (boolean project : List.of(false, true)) {
-				String prompt = NeuMcpAgentService.systemPrompt(project, false, "localhost");
+				String prompt = NeuMcpAgentService.systemPrompt(project);
 				check(prompt.contains(pipeline) && prompt.contains("readbackDelayed"), "Canvas pipeline and overlay timing");
 				check(prompt.contains("gpu.pbr()") && prompt.contains("prefer tessellated displacement over parallax")
 						&& prompt.contains("heightTexture: heightMap, tessellation:"), "Agent prefers PBR displacement");

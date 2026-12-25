@@ -47,6 +47,7 @@ public final class Gpu {
 			}
 			""";
 
+	private final Thread owner = Thread.currentThread();
 	private final LinkedHashSet<GpuResource> resources = new LinkedHashSet<>();
 	private final Map<String, Shader> shaderCache = new HashMap<>();
 	private final Map<String, Mesh> meshCache = new HashMap<>();
@@ -1018,6 +1019,12 @@ public final class Gpu {
 	}
 
 	// ---------------------------------------------------------------- lifecycle
+
+	/** Reject off-thread deletion before changing resource state or entering LWJGL. */
+	void checkDeleteThread() {
+		if (Thread.currentThread() != owner)
+			throw new IllegalStateException("Delete GPU resources on the canvas OpenGL thread in setup, render or destroy");
+	}
 
 	private <T extends GpuResource> T track(T resource) {
 		resources.add(resource);

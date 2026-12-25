@@ -54,6 +54,7 @@ public final class Instances implements GpuResource {
 	@Override
 	public void delete() {
 		if (!deleted) {
+			gpu.checkDeleteThread();
 			deleted = true;
 			glDeleteBuffers(vbo);
 			gpu.forget(this);

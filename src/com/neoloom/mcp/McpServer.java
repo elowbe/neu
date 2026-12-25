@@ -15,7 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -110,6 +109,7 @@ public final class McpServer {
 		final boolean isError;
 		/** Images sent as image content blocks after the text. */
 		final List<Image> images;
+		private final JSONArray forwardedContent;
 
 		/** One image: base64 data and its MIME type. */
 		public record Image(String data, String mimeType) {
@@ -127,6 +127,20 @@ public final class McpServer {
 			this.structured = structured;
 			this.isError = isError;
 			this.images = List.copyOf(images);
+			this.forwardedContent = null;
+		}
+
+		/** Relay external content in order without exposing transport metadata. */
+		static ToolResult forwarded(JSONObject result) {
+			return new ToolResult(result);
+		}
+
+		private ToolResult(JSONObject result) {
+			text = "";
+			images = List.of();
+			structured = result.opt("structuredContent");
+			isError = result.optBoolean("isError", false);
+			forwardedContent = result.optJSONArray("content", new JSONArray());
 		}
 
 		/** A result the model sees as {@code text} followed by the image. */
@@ -161,10 +175,13 @@ public final class McpServer {
 
 		JSONObject toJSON() {
 			JSONObject result = new JSONObject();
-			JSONArray content = new JSONArray().put(new JSONObject().put("type", "text").put("text", text));
-			for (Image image : images) {
-				content.put(new JSONObject().put("type", "image").put("data", image.data()).put("mimeType",
-						image.mimeType()));
+			JSONArray content = forwardedContent;
+			if (content == null) {
+				content = new JSONArray().put(new JSONObject().put("type", "text").put("text", text));
+				for (Image image : images) {
+					content.put(new JSONObject().put("type", "image").put("data", image.data()).put("mimeType",
+							image.mimeType()));
+				}
 			}
 			result.put("content", content);
 			if (structured != null) {
@@ -195,7 +212,8 @@ public final class McpServer {
 	private final String version;
 	private final String instructions;
 	private final Map<String, Tool> tools = Collections.synchronizedMap(new LinkedHashMap<>());
-	private final Set<String> tokens = ConcurrentHashMap.newKeySet();
+	/** Each run has its own configured servers, never shared with a concurrent tab. */
+	private final Map<String, Map<String, Tool>> tokens = new ConcurrentHashMap<>();
 	private final SecureRandom random = new SecureRandom();
 
 	private HttpServer http;
@@ -279,8 +297,13 @@ public final class McpServer {
 		byte[] bytes = new byte[32];
 		random.nextBytes(bytes);
 		String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-		tokens.add(token);
+		tokens.put(token, Map.of());
 		return token;
+	}
+
+	/** Publish a complete tool snapshot only if the run has not been stopped during discovery. */
+	void setRunTools(String token, Map<String, Tool> runTools) {
+		tokens.replace(token, Collections.unmodifiableMap(new LinkedHashMap<>(runTools)));
 	}
 
 	public void revokeToken(String token) {
@@ -311,7 +334,7 @@ public final class McpServer {
 				return;
 			}
 			String token = bearerToken(exchange.getRequestHeaders().getFirst("Authorization"));
-			if (token == null || !tokens.contains(token)) {
+			if (token == null || !tokens.containsKey(token)) {
 				exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer realm=\"neu\"");
 				sendJson(exchange, 401, errorBody(null, INVALID_REQUEST, "Missing or revoked bearer token", null));
 				return;
@@ -574,7 +597,9 @@ public final class McpServer {
 
 	private JSONObject listTools(boolean modern, CallContext context) {
 		JSONArray list = new JSONArray();
-		for (Tool tool : tools()) {
+		List<Tool> visible = tools();
+		visible.addAll(tokens.getOrDefault(context.token(), Map.of()).values());
+		for (Tool tool : visible) {
 			if (tool.available().test(context)) {
 				list.put(tool.toJSON());
 			}
@@ -593,6 +618,7 @@ public final class McpServer {
 			throw new RpcException(INVALID_PARAMS, "tools/call requires a tool name", 200, null);
 		}
 		Tool tool = tools.get(toolName);
+		if (tool == null) tool = tokens.getOrDefault(context.token(), Map.of()).get(toolName);
 		if (tool == null || !tool.available().test(context)) {
 			throw new RpcException(INVALID_PARAMS, "Unknown tool: " + toolName, 200, null);
 		}

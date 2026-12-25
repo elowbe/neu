@@ -61,10 +61,10 @@ public final class BlenderMcpToolsTest {
 		} finally {
 			server.stop();
 		}
-		String prompt = NeuMcpAgentService.systemPrompt(false, false, "127.0.0.1:" + port);
+		String prompt = BlenderMcpTools.prompt(false, "127.0.0.1:" + port);
 		check(prompt.contains("Blender is not connected") && !prompt.contains("blender_export it"),
 				"prompt explains Blender is missing");
-		check(NeuMcpAgentService.systemPrompt(true, true, "x").contains("blender_export it as .glb"),
+		check(BlenderMcpTools.prompt(true, "x").contains("blender_export it as .glb"),
 				"prompt tells the agent to make assets in Blender");
 	}
 
@@ -128,7 +128,7 @@ public final class BlenderMcpToolsTest {
 		}
 	}
 
-	private static void serve(ServerSocket fake, List<String> received) {
+	static void serve(ServerSocket fake, List<String> received) {
 		while (!fake.isClosed()) {
 			try (Socket socket = fake.accept()) {
 				InputStream in = socket.getInputStream();

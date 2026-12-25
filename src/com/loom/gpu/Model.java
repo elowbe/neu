@@ -441,6 +441,7 @@ public final class Model implements GpuResource {
 	public void delete() {
 		if (deleted)
 			return;
+		gpu.checkDeleteThread();
 		deleted = true;
 		for (Part part : parts)
 			part.getMesh().delete();

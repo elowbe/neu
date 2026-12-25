@@ -32,6 +32,16 @@ java -jar target/neu.jar
 
 For a larger program, choose **Project → New Project**. Neu creates `project.json`, an entry graph at `src/main.neu`, `lib/` for modules, `res/` for resources and `bin/` for builds. **Project → Run Project** runs the entry graph. **Project → Build Project** creates an application. Test exported graphs with the tools and native libraries their nodes use.
 
+## MCP servers for the AI agent
+
+Open **Settings → Artificial Intelligence → MCP Servers**. Select **+ Stdio** for a local program or **+ HTTP** for a Streamable HTTP endpoint. Choose a unique name such as `docs`, enter the connection details, then click **Test connection** and **Save**. The test starts the program or contacts the endpoint and reports how many tools it found. Only add trusted servers. Local programs run with your permissions and the agent can call enabled tools without asking first.
+
+- **Stdio** takes an executable and a JSON array of arguments. For a server launched with `python3 "/path to/server.py"`, enter `python3` as the command and `["/path to/server.py"]` as the arguments. You can also set a working directory and an environment object such as `{"API_KEY":"${DOCS_KEY}"}`.
+- **HTTP** takes a URL such as `http://127.0.0.1:8000/mcp` and optional headers such as `{"Authorization":"Bearer ${DOCS_KEY}"}`. Use HTTPS for remote credentials.
+- **Blender** is built in and enabled by default. Open Blender 5.1 or later and start Blender Lab’s MCP add-on. Blank host and port fields use `BLENDER_MCP_HOST` and `BLENDER_MCP_PORT`, defaulting to `127.0.0.1:9876`. Renders and exports need Blender on the same computer. Uncheck **Enabled** to stop Neu probing Blender and hide its tools.
+
+Neu stores profiles in the app data folder’s `settings.json` under `mcp_servers`. Literal values are plain text. Use `${VARIABLE}` in headers and environment values to reference **Settings → Environment Variables** or the system environment. Changes apply to the next message in any tab. Each message gets its own connections, which close when the run ends or stops. Claude Code, Codex, Ollama and the local model see tools through Neu, with names such as `docs__search`. Blender keeps its existing `blender_*` names. Unavailable servers do not block the remaining tools.
+
 ## Model modules
 
 Use **Project → Model Modules** to create, import and test a self-contained inference module, or give the agent a public GitHub link and a sample task. Each generated `.neu` file embeds the adapter and setup instructions. In projects, modules go under `src/ai/`. Try the [Iris classifier](examples/iris.neu) or see the [authoring and verification guide](src/com/loom/modelmodules/README.md) for Python setup, dependency locks, local models and headless use.

@@ -63,3 +63,4 @@ __pycache__/
 /workflows/
 MODEL_MODULES.md
 /.lwjgl
+/tripo-out

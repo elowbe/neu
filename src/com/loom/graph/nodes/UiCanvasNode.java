@@ -188,6 +188,14 @@ public class UiCanvasNode extends BaseUINode {
 		// this run did not start: carry its res/ folder (a tool's own project) to them.
 		final java.nio.file.Path resources = com.loom.ProjectResources.scopedRoot();
 		final boolean hasTick = defines(script, "tick"), hasDraw = defines(script, "draw");
+		final Runnable destroyScript = defines(script, "destroy") ? () -> {
+			try {
+				com.loom.ProjectResources.runWithRoot(resources,
+						() -> compiledScript.invokeMethod("destroy", new Object[0]));
+			} catch (Throwable t) {
+				logException("destroy", t);
+			}
+		} : null;
 		// GPU hooks must take the Gpu, so unrelated helpers named setup()/render(g2d) are left alone.
 		final boolean hasSetup = definesGpuHook(script, "setup"), hasRender = definesGpuHook(script, "render");
 		final CanvasGpuRenderer gpu = hasSetup || hasRender ? new CanvasGpuRenderer(
@@ -195,6 +203,7 @@ public class UiCanvasNode extends BaseUINode {
 						() -> compiledScript.invokeMethod("setup", new Object[] { g })) : null,
 				hasRender ? g -> com.loom.ProjectResources.runWithRoot(resources,
 						() -> compiledScript.invokeMethod("render", new Object[] { g })) : null,
+				destroyScript,
 				warning -> logException("gpu", new IllegalStateException(warning))) : null;
 
 		CanvasDisplay display = new CanvasDisplay(getGraphicsPanel(), getCamera(), new Box(0, 0, w, h)) {
@@ -236,8 +245,13 @@ public class UiCanvasNode extends BaseUINode {
 		display.canvas = new Canvas() {
 			private volatile float mouseX, mouseY;
 
+			// A timed-out canvas can still paint its last frame after its script has been destroyed.
+			private boolean scriptActive() {
+				return compiledScript != null && (gpu == null || !gpu.isClosed());
+			}
+
 			private void setUiSizeProps() {
-				if (compiledScript == null || display.bounds == null)
+				if (!scriptActive() || display.bounds == null)
 					return;
 				try {
 					Vector2D mouse = display.getCamera() == null ? null : display.getCamera().getWorldMouse();
@@ -273,10 +287,8 @@ public class UiCanvasNode extends BaseUINode {
 			@Override
 			public void tick(Float delta) {
 				if (!display.acceptsInput() && !display.getInputSource().isPlaytesting()) keysDown.clear();
-				if (compiledScript == null)
-					return;
 				setUiSizeProps();
-				if (!hasTick)
+				if (!hasTick || !scriptActive())
 					return;
 				try {
 					com.loom.ProjectResources.runWithRoot(resources,
@@ -300,7 +312,7 @@ public class UiCanvasNode extends BaseUINode {
 					g2d.clipRect(0, 0, cw, ch);
 					if (gpu != null)
 						drawGpuFrame(g2d, cw, ch);
-					if (hasDraw) {
+					if (hasDraw && scriptActive()) {
 						Graphics2D target = g2d;
 						com.loom.ProjectResources.runWithRoot(resources,
 								() -> compiledScript.invokeMethod("draw", new Object[] { target }));
@@ -356,13 +368,8 @@ public class UiCanvasNode extends BaseUINode {
 			public void destroy() {
 				if (gpu != null)
 					gpu.close();
-				if (compiledScript == null || !defines(compiledScript, "destroy"))
-					return;
-				try {
-					compiledScript.invokeMethod("destroy", new Object[] {});
-				} catch (Throwable t) {
-					logException("destroy", t);
-				}
+				else if (destroyScript != null)
+					destroyScript.run();
 			}
 
 			@Override
@@ -407,7 +414,7 @@ public class UiCanvasNode extends BaseUINode {
 			}
 
 			private void invoke(String method, Object argument) {
-				if (compiledScript == null || !defines(compiledScript, method))
+				if (!scriptActive() || !defines(compiledScript, method))
 					return;
 				try {
 					compiledScript.invokeMethod(method, new Object[] { argument });
@@ -638,7 +645,9 @@ public class UiCanvasNode extends BaseUINode {
 			}
 
 			void destroy(){
-			    // Called when the canvas is destroyed.
+			    // GPU scripts run this once on the OpenGL thread at graph stop or canvas close,
+			    // after the last render and before automatic GPU cleanup. Setup may not have run.
+			    // Other scripts run this when the canvas is destroyed.
 			}
 
 			void mouseDown(ButtonType button){

@@ -90,6 +90,7 @@ public final class RenderTarget implements GpuResource {
 	@Override
 	public void delete() {
 		if (!deleted) {
+			gpu.checkDeleteThread();
 			deleted = true;
 			glDeleteFramebuffers(fbo);
 			glDeleteRenderbuffers(depth);

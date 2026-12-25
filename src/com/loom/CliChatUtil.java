@@ -862,7 +862,7 @@ public class CliChatUtil {
 	 * searched explicitly.
 	 */
 	public static String resolveExecutable(String name, String envOverrideKey) throws IOException {
-		String override = Env.get(envOverrideKey);
+		String override = envOverrideKey == null ? null : Env.get(envOverrideKey);
 		if (override != null && !override.isBlank() && new File(override).isFile()) {
 			return override;
 		}
@@ -893,6 +893,7 @@ public class CliChatUtil {
 			return resolved;
 		}
 
+		if (envOverrideKey == null) throw new IOException("Executable not found. Try its full path.");
 		throw new IOException("Could not find the '" + name + "' CLI. Install it and make sure it is logged in, "
 				+ "or set " + envOverrideKey + " to its full path.");
 	}

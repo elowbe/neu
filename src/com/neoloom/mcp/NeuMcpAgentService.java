@@ -3,6 +3,8 @@ package com.neoloom.mcp;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -48,12 +50,8 @@ public final class NeuMcpAgentService {
 	private final Set<String> cancelledTokens = ConcurrentHashMap.newKeySet();
 	private final Map<String, Session> sessionsByToken = new ConcurrentHashMap<>();
 	private final Map<String, AgentTodos> todosByToken = new ConcurrentHashMap<>();
-	private final BlenderBridge blender = new BlenderBridge();
+	private final Map<String, McpConnections> connections = new ConcurrentHashMap<>();
 	private McpServer server;
-	/** Names the user's agent tools are published under, so a refresh can replace them. */
-	private final Set<String> customToolNames = new java.util.HashSet<>();
-	/** The enabled agent tools as of the last refresh, for the system prompt. */
-	private volatile List<CustomAgentTool> customTools = List.of();
 	/** What the user's tools produced, per conversation, for chaining and saving. */
 	private ToolOutputs toolOutputs;
 
@@ -106,31 +104,15 @@ public final class NeuMcpAgentService {
 			});
 			files.registerAll(created);
 			files.registerProjectWriter(created, this::projectResources, graphs::graph);
-			new BlenderMcpTools(blender, this::projectResources, this::graphFolder).registerAll(created);
 			toolOutputs.registerAll(created);
 			created.start(configuredPort());
 			server = created;
 		}
-		refreshCustomTools();
 		return server.endpoint();
 	}
 
-	/**
-	 * Republishes the user's agent tools (Settings > Agent Tools) from
-	 * settings.json: enabled ones whose .neu file exists. Runs before every agent
-	 * run, so a change in Settings applies to the next message. A name that
-	 * clashes with a built-in tool is published as {@code custom_<name>}.
-	 */
-	private synchronized void refreshCustomTools() {
-		if (server == null) {
-			return;
-		}
-		customToolNames.forEach(server::removeTool);
-		customToolNames.clear();
-		Set<String> taken = new java.util.HashSet<>();
-		for (McpServer.Tool tool : server.tools()) {
-			taken.add(tool.name().toLowerCase(Locale.ROOT));
-		}
+	/** Capture custom graph tools alongside configured servers, so overlapping turns stay independent. */
+	private List<CustomAgentTool> customTools(Map<String, McpServer.Tool> tools, Set<String> taken) {
 		List<CustomAgentTool> published = new java.util.ArrayList<>();
 		for (CustomAgentTool tool : CustomAgentTool.load()) {
 			if (!tool.enabled() || !tool.file().isFile() || CustomAgentTool.nameProblem(tool.name()) != null) {
@@ -144,15 +126,14 @@ public final class NeuMcpAgentService {
 				continue;
 			}
 			try {
-				server.addTool(CustomAgentTools.toMcpTool(tool, name, cancelledTokens::contains, toolOutputs));
-				customToolNames.add(name);
+				tools.put(name, CustomAgentTools.toMcpTool(tool, name, cancelledTokens::contains, toolOutputs));
 				published.add(new CustomAgentTool(tool.id(), name, tool.path(), tool.description(), true));
 			} catch (Exception error) {
 				System.err.println("Could not publish agent tool " + tool.name() + " (" + tool.path() + "): "
 						+ error.getMessage());
 			}
 		}
-		customTools = List.copyOf(published);
+		return published;
 	}
 
 	/** A note listing the user's own tools, or "" when there are none. */
@@ -198,20 +179,24 @@ public final class NeuMcpAgentService {
 	}
 
 	public synchronized void shutdown() {
+		for (Session session : List.copyOf(sessionsByToken.values())) session.stop();
 		if (server != null) {
 			server.stop();
 			server = null;
 		}
 	}
 
-	private synchronized String issueToken(Session session, AgentTodos todos) {
+	private synchronized String issueToken(Session session, AgentTodos todos, McpConnections servers) {
 		String token = server.issueToken();
 		sessionsByToken.put(token, session);
+		connections.put(token, servers);
 		if (todos != null) todosByToken.put(token, todos);
 		return token;
 	}
 
 	private synchronized void revokeToken(String token) {
+		McpConnections servers = connections.remove(token);
+		if (servers != null) servers.close();
 		todosByToken.remove(token);
 		sessionsByToken.remove(token);
 		if (server != null) {
@@ -322,17 +307,34 @@ public final class NeuMcpAgentService {
 				NeuProject project = graph == null ? null : Submodules.projectOf(graph);
 				runResources = project == null ? null : project.resDir().toPath();
 				fullVideo = usesCodexVideo(model);
-				currentToken = issueToken(this, todos);
+				currentToken = issueToken(this, todos, new McpConnections());
 			}
 			String token = currentToken;
 			try {
 				String boundConfigDir = agentSession.begin(claudeConfigDir);
 				try {
 					currentAgent = agent;
+					McpConnections servers = connections.get(token);
+					McpServer running = server;
+					if (stopRequested || servers == null || running == null) throw new McpAgent.StoppedException();
+					Set<String> taken = new HashSet<>();
+					for (var tool : running.tools()) taken.add(tool.name().toLowerCase(Locale.ROOT));
+					Map<String, McpServer.Tool> tools = new LinkedHashMap<>();
+					java.util.function.Consumer<String> warning = listener == null ? System.err::println : listener::onStatus;
+					String serverPrompt;
+					try {
+						serverPrompt = servers.publish(McpServerConfig.load(warning), tools, taken,
+								NeuMcpAgentService.this::projectResources, NeuMcpAgentService.this::graphFolder, warning);
+					} catch (java.util.concurrent.RejectedExecutionException stopped) {
+						throw new McpAgent.StoppedException();
+					}
+					if (stopRequested) throw new McpAgent.StoppedException();
+					List<CustomAgentTool> customTools = customTools(tools, taken);
+					running.setRunTools(token, tools);
 					if (graph != null) graph.activeReviewer = ModelCodeReviewer.forModel(model, boundConfigDir);
 					McpAgent.Request request = new McpAgent.Request(model, reasoningEffort,
 							AgentGuidance.withCustomInstructions(
-									systemPrompt(runResources != null, blender.isListening(), blender.address())
+									systemPrompt(runResources != null) + serverPrompt
 											+ (todos == null ? "" : AgentTodos.INSTRUCTIONS)
 											+ customToolsPrompt(customTools)),
 							ProjectAgentContext.describe(graph) + buildPrompt(chatlog, message, images, fullVideo),
@@ -483,45 +485,10 @@ public final class NeuMcpAgentService {
 			+ "Read local files with read_file, list_directory, find_files and search_files, look at images "
 			+ "with view_image. In a project use resource_map, write_resource and patch_resource under res/. Also "
 			+ "look things up online with web_search and web_fetch. Test HTTP servers and APIs with curl. "
-			+ "While Blender is open with its MCP add-on running, model 3D assets in it with blender_python, "
-			+ "inspect them with blender_scene and blender_view, and export them for gpu.model with blender_export. "
 			+ "Outputs of the user's own tools are kept as references ($r1.image): chain them into another of "
 			+ "those tools, or use list_tool_outputs, get_tool_output and save_tool_output.";
 
-	static String systemPrompt(boolean project, boolean blenderConnected, String blenderAddress) {
-		return systemPrompt0(project) + "\n\n" + (blenderConnected ? BLENDER_CONNECTED
-				: BLENDER_MISSING.formatted(blenderAddress));
-	}
-
-	static final String BLENDER_CONNECTED = """
-			3D assets with Blender: Blender is open and connected (blender_python, blender_scene, blender_view, \
-			blender_export). When a native Neu 3D build needs models (characters, creatures, vehicles, buildings, \
-			furniture, props, weapons, plants, terrain pieces), anything a few built-in primitives would only \
-			approximate, make them in Blender instead of hand-writing vertex arrays:
-			1. Call blender_scene first. The scene may hold the user's own work: build each asset in a new \
-			collection named after it and never change or delete objects you did not make unless asked.
-			2. Model with blender_python in short steps: shaped silhouettes and proportions, bevels and \
-			subdivision where they help, Principled BSDF materials (base color, metallic, roughness, emission) \
-			per distinct surface. Meters, Z up, -Y is the front, the base on z = 0 at the origin, scale applied. \
-			Keep each asset game-ready (usually under 20k triangles).
-			3. Look at it with blender_view from the front, the side and the angle the game camera will use, and \
-			refine until it reads well at that size.
-			4. blender_export it as .glb (in a project under res/models/), then in the UiCanvas load it once in \
-			setup with gpu.model(path) and draw it inside pbr.render { } with pbr.draw(model, transform) for \
-			physically based materials, lights and shadows (gpu.pbr(), the default), or with gpu.render(model, view, transform) \
-			only if the user asked for a non-PBR look. model.fitOnGround(size) scales and grounds it, gpu.orbit frames it, \
-			gpu.contactShadow grounds it visually without pbr, and model.parts exposes its materials. Principled \
-			BSDF base color, metallic, roughness, emission and normal maps carry over to pbr. Re-export with overwrite=true after changes; the canvas reloads on the next run.
-			Simple shapes (floors, walls, boxes, balls, particles) can still use gpu.cube(), gpu.plane() and \
-			gpu.sphere(). Browser apps use the exported .glb with a web 3D library instead.""";
-
-	static final String BLENDER_MISSING = """
-			Blender is not connected (nothing answers on %s), so there are no blender_* tools this run. Build \
-			3D geometry in the canvas script, or load existing .glb, .gltf, .obj or .stl files with gpu.model. If \
-			the user asks for Blender, tell them to open Blender 5.1 or newer with Blender Lab's MCP add-on \
-			enabled and its server started, then ask again.""";
-
-	private static String systemPrompt0(boolean project) {
+	static String systemPrompt(boolean project) {
 		return SYSTEM_PROMPT.formatted(project ? AgentGuidance.PROJECT + """
 				This is a Neu project. Neu provides writable project resources via write_resource and patch_resource \
 				even when the CLI filesystem is read-only. Except for model modules, use those tools for static files including canvas \

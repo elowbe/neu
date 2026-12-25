@@ -57,7 +57,12 @@ public final class BlenderMcpTools {
 	}
 
 	public void registerAll(McpServer server) {
-		server.addTool(new Tool("blender_python", "Run Python in Blender",
+		tools().forEach(server::addTool);
+	}
+
+	List<Tool> tools() {
+		List<Tool> tools = new ArrayList<>();
+		tools.add(new Tool("blender_python", "Run Python in Blender",
 				"Runs Python (bpy) inside the Blender the user has open and returns what it reports. Assign a "
 						+ "JSON-friendly dict to `result` to send values back (result = {\"name\": obj.name}); "
 						+ "print() output is returned too, and errors come back as a traceback. Use it to model 3D "
@@ -73,7 +78,7 @@ public final class BlenderMcpTools {
 								+ DEFAULT_TIMEOUT_SECONDS + ", max " + MAX_TIMEOUT_SECONDS + ")."))),
 				annotations(false), this::python, this::available));
 
-		server.addTool(new Tool("blender_scene", "Blender scene",
+		tools.add(new Tool("blender_scene", "Blender scene",
 				"Lists what is in the open Blender scene: the file, collections, and each object with its type, "
 						+ "collection, location, rotation, scale, dimensions, parent, visibility, materials and "
 						+ "(for meshes) vertex, face and triangle counts and modifiers. Call it before building "
@@ -82,7 +87,7 @@ public final class BlenderMcpTools {
 						prop("string", "Only list objects in this collection (and its children)."))),
 				annotations(true), this::scene, this::available));
 
-		server.addTool(new Tool("blender_view", "View in Blender",
+		tools.add(new Tool("blender_view", "View in Blender",
 				"Renders a picture of objects in Blender from a camera that frames them, and shows it to you, so "
 						+ "you can check an asset's shape, proportions and materials before exporting it. Only the "
 						+ "chosen objects are rendered, under neutral studio lights; the scene is left as it was. "
@@ -103,7 +108,7 @@ public final class BlenderMcpTools {
 										+ "fastest and shows only shapes and viewport colors; cycles is slow."))),
 				annotations(true), this::view, this::available));
 
-		server.addTool(new Tool("blender_export", "Export from Blender",
+		tools.add(new Tool("blender_export", "Export from Blender",
 				"Exports objects from Blender as a model file for a UiCanvas to load with gpu.model(path) in setup "
 						+ "and draw with pbr.draw inside pbr.render. Use .glb (materials and textures in one file); .obj (with .mtl and "
 						+ "textures beside it) and .stl (shape only) also work. Converts to Y-up and applies "
@@ -118,7 +123,41 @@ public final class BlenderMcpTools {
 								+ "neither, every visible object is exported."))
 						.put("overwrite", prop("boolean", "Replace existing files (default false).")), "path"),
 				annotations(false), this::export, this::available));
+		return tools;
 	}
+
+	static String prompt(boolean blenderConnected, String blenderAddress) {
+		return "\n\n" + (blenderConnected ? BLENDER_CONNECTED
+				: BLENDER_MISSING.formatted(blenderAddress));
+	}
+
+	static final String BLENDER_CONNECTED = """
+			3D assets with Blender: Blender is open and connected (blender_python, blender_scene, blender_view, \
+			blender_export). When a native Neu 3D build needs models (characters, creatures, vehicles, buildings, \
+			furniture, props, weapons, plants, terrain pieces), anything a few built-in primitives would only \
+			approximate, make them in Blender instead of hand-writing vertex arrays:
+			1. Call blender_scene first. The scene may hold the user's own work: build each asset in a new \
+			collection named after it and never change or delete objects you did not make unless asked.
+			2. Model with blender_python in short steps: shaped silhouettes and proportions, bevels and \
+			subdivision where they help, Principled BSDF materials (base color, metallic, roughness, emission) \
+			per distinct surface. Meters, Z up, -Y is the front, the base on z = 0 at the origin, scale applied. \
+			Keep each asset game-ready (usually under 20k triangles).
+			3. Look at it with blender_view from the front, the side and the angle the game camera will use, and \
+			refine until it reads well at that size.
+			4. blender_export it as .glb (in a project under res/models/), then in the UiCanvas load it once in \
+			setup with gpu.model(path) and draw it inside pbr.render { } with pbr.draw(model, transform) for \
+			physically based materials, lights and shadows (gpu.pbr(), the default), or with gpu.render(model, view, transform) \
+			only if the user asked for a non-PBR look. model.fitOnGround(size) scales and grounds it, gpu.orbit frames it, \
+			gpu.contactShadow grounds it visually without pbr, and model.parts exposes its materials. Principled \
+			BSDF base color, metallic, roughness, emission and normal maps carry over to pbr. Re-export with overwrite=true after changes; the canvas reloads on the next run.
+			Simple shapes (floors, walls, boxes, balls, particles) can still use gpu.cube(), gpu.plane() and \
+			gpu.sphere(). Browser apps use the exported .glb with a web 3D library instead.""";
+
+	static final String BLENDER_MISSING = """
+			Blender is not connected (nothing answers on %s), so there are no blender_* tools this run. Build \
+			3D geometry in the canvas script, or load existing .glb, .gltf, .obj or .stl files with gpu.model. If \
+			the user asks for Blender, tell them to open Blender 5.1 or newer with Blender Lab's MCP add-on \
+			enabled and its server started, then ask again.""";
 
 	private boolean available(CallContext context) {
 		return blender.isListening();

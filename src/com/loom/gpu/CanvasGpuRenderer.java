@@ -31,6 +31,7 @@ public final class CanvasGpuRenderer implements AutoCloseable {
 	}
 
 	private final Hook setup, render;
+	private final Runnable destroy;
 	private final Consumer<String> warnings;
 	private final ExecutorService worker;
 	private final BufferedImage[] images = new BufferedImage[2];
@@ -45,14 +46,20 @@ public final class CanvasGpuRenderer implements AutoCloseable {
 	private Gpu gpu;
 	private long startNanos, lastNanos;
 
+	public CanvasGpuRenderer(Hook setup, Hook render, Consumer<String> warnings) {
+		this(setup, render, null, warnings);
+	}
+
 	/**
 	 * @param setup    called once on the GPU thread before the first render (may be null)
 	 * @param render   called every frame on the GPU thread (may be null)
+	 * @param destroy  called on the GPU thread before automatic resource disposal (may be null)
 	 * @param warnings receives non-fatal problems such as OpenGL errors
 	 */
-	public CanvasGpuRenderer(Hook setup, Hook render, Consumer<String> warnings) {
+	public CanvasGpuRenderer(Hook setup, Hook render, Runnable destroy, Consumer<String> warnings) {
 		this.setup = setup;
 		this.render = render;
+		this.destroy = destroy;
 		this.warnings = warnings == null ? w -> {
 		} : warnings;
 		worker = Executors.newSingleThreadExecutor(r -> {
@@ -69,11 +76,14 @@ public final class CanvasGpuRenderer implements AutoCloseable {
 	 */
 	public synchronized BufferedImage frame(int width, int height, float mouseX, float mouseY, boolean mousePressed,
 			long waitMillis) throws Throwable {
-		if (closed || failure != null)
-			return lastFrame;
-		if (pending == null) {
-			BufferedImage target = images[nextImage];
-			pending = worker.submit(() -> renderOnWorker(width, height, mouseX, mouseY, mousePressed, target));
+		// Serialize submission with close, but never hold this lock while waiting for a frame.
+		synchronized (worker) {
+			if (closed || failure != null)
+				return lastFrame;
+			if (pending == null) {
+				BufferedImage target = images[nextImage];
+				pending = worker.submit(() -> renderOnWorker(width, height, mouseX, mouseY, mousePressed, target));
+			}
 		}
 		try {
 			BufferedImage image = pending.get(waitMillis, TimeUnit.MILLISECONDS);
@@ -157,26 +167,39 @@ public final class CanvasGpuRenderer implements AutoCloseable {
 		return backend;
 	}
 
+	public boolean isClosed() {
+		return closed;
+	}
+
+	/** Graph stop and display destruction can race. Queue teardown once, behind any running frame. */
 	@Override
 	public void close() {
-		if (closed)
-			return;
-		closed = true;
-		try {
-			worker.submit(() -> {
-				try {
-					if (gpu != null)
-						gpu.dispose();
-				} catch (Throwable ignored) {
-					// The context is going away regardless.
-				} finally {
-					gpu = null;
-					GLContextManager.cleanupThread();
-				}
-			});
-		} catch (RuntimeException ignored) {
-			// Already shut down.
+		synchronized (worker) {
+			if (closed)
+				return;
+			closed = true;
+			worker.execute(this::disposeOnWorker);
+			worker.shutdown();
 		}
-		worker.shutdown();
+	}
+
+	private void disposeOnWorker() {
+		try {
+			if (gpu == null && destroy == null)
+				return;
+			GLContextManager.ensureContext();
+			try {
+				if (destroy != null)
+					destroy.run();
+			} finally {
+				if (gpu != null)
+					gpu.dispose();
+			}
+		} catch (Throwable t) {
+			warnings.accept("GPU cleanup failed: " + t);
+		} finally {
+			gpu = null;
+			GLContextManager.cleanupThread();
+		}
 	}
 }
