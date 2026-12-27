@@ -231,6 +231,11 @@
             <version>2.19.0</version>
         </dependency>
         <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-webp</artifactId>
+            <version>3.13.1</version>
+        </dependency>
+        <dependency>
             <groupId>de.kherud</groupId>
             <artifactId>llama</artifactId>
             <version>3.4.1</version>

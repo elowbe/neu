@@ -5,7 +5,6 @@ import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Array;
@@ -31,6 +30,7 @@ import javax.imageio.stream.ImageInputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import com.jinteractive.media.FFmpegUtil;
+import com.jinteractive.media.ImagePreview;
 import com.jinteractive.media.Video;
 import com.loom.Audio;
 import com.loom.graph.render.Model3d;
@@ -607,12 +607,18 @@ final class DynamicPreview {
         return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
     }
 
+    static boolean imagePath(Path path) {
+        return path != null && switch (extension(path)) {
+            case "png", "jpg", "jpeg", "gif", "bmp", "wbmp", "tif", "tiff", "webp" -> true;
+            default -> false;
+        };
+    }
+
     static boolean supportedPath(Path path) {
         return path != null && switch (extension(path)) {
-            case "obj", "stl", "glb", "png", "jpg", "jpeg", "gif", "bmp", "wbmp", "tif", "tiff",
-                 "webp", "mp4", "m4v", "mov", "mkv", "webm", "avi", "mpg", "mpeg",
+            case "obj", "stl", "glb", "mp4", "m4v", "mov", "mkv", "webm", "avi", "mpg", "mpeg",
                  "wav", "ogg", "mp3", "mid", "midi" -> true;
-            default -> false;
+            default -> imagePath(path);
         };
     }
 
@@ -636,9 +642,7 @@ final class DynamicPreview {
         }
         if (value instanceof byte[] data) {
             if (!imageBytes(data) || data.length > MAX_FILE_BYTES) return null;
-            try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(data))) {
-                return readImage(input, size);
-            }
+            return ImagePreview.read(data, size).image();
         }
         if (value instanceof Audio audio) return waveform(audio, size);
         if (value instanceof Video video) {
@@ -666,17 +670,13 @@ final class DynamicPreview {
                     if (Files.size(path) > MAX_FILE_BYTES) return null;
                     return waveform(Audio.loadFromFile(path.toString()), size);
                 default:
-                    try (ImageInputStream input = ImageIO.createImageInputStream(path.toFile())) {
-                        return readImage(input, size);
-                    }
+                    return ImagePreview.read(path.toFile(), size).image();
             }
         }
         if (value instanceof String text && text.length() <= MAX_FILE_BYTES * 4 / 3 + 128 && base64Image(text)) {
             String encoded = text.startsWith("data:") ? text.substring(text.indexOf(',') + 1) : text;
             byte[] bytes = Base64.getMimeDecoder().decode(encoded);
-            try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
-                return readImage(input, size);
-            }
+            return ImagePreview.read(bytes, size).image();
         }
         return null;
     }
@@ -730,21 +730,6 @@ final class DynamicPreview {
         return image;
     }
 
-    private static BufferedImage readImage(ImageInputStream input, int size) throws IOException {
-        if (input == null) throw new IOException("Cannot open image");
-        var readers = ImageIO.getImageReaders(input);
-        if (!readers.hasNext()) throw new IOException("No image decoder for this format");
-        ImageReader reader = readers.next();
-        try {
-            reader.setInput(input, true, true);
-            var params = reader.getDefaultReadParam();
-            int sample = Math.max(1, (int) Math.ceil(Math.max(reader.getWidth(0), reader.getHeight(0)) / (double) size));
-            params.setSourceSubsampling(sample, sample, 0, 0);
-            BufferedImage decoded = reader.read(0, params);
-            try { return scale(decoded, size); } finally { decoded.flush(); }
-        } finally { reader.dispose(); }
-    }
-
     static BufferedImage scale(BufferedImage source, int size) {
         double ratio = Math.min(1, size / (double) Math.max(source.getWidth(), source.getHeight()));
         BufferedImage result = new BufferedImage(Math.max(1, (int) (source.getWidth() * ratio)),
@@ -768,7 +753,7 @@ final class DynamicPreview {
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();
             if (!process.waitFor(15, TimeUnit.SECONDS)) throw new IOException("Video thumbnail timed out");
             if (process.exitValue() != 0) throw new IOException("Video thumbnail decode failed");
-            try (ImageInputStream input = ImageIO.createImageInputStream(output.toFile())) { return readImage(input, size); }
+            return ImagePreview.read(output.toFile(), size).image();
         } finally {
             if (process != null && process.isAlive()) {
                 process.destroyForcibly();

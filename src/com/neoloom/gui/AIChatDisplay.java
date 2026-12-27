@@ -2504,12 +2504,12 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	/** True when a picture can be made for the file: an image, a video frame, a waveform or a 3D model. */
 	private static boolean previewable(File file) {
-		return file.isFile() && (isImageFile(file) || DynamicPreview.supportedPath(file.toPath()));
+		return file.isFile() && DynamicPreview.supportedPath(file.toPath());
 	}
 
 	/** True when the file is drawn as a card rather than a picture. */
 	private boolean showsAsCard(File file) {
-		return !previewable(file) || thumbnailsFailed.contains(file) && !isImageFile(file);
+		return !previewable(file) || thumbnailsFailed.contains(file) && !DynamicPreview.imagePath(file.toPath());
 	}
 
 	/**
@@ -2572,26 +2572,18 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (cached != null || !thumbnailsRequested.add(image)) {
 			return cached;
 		}
-		Thread loader = new Thread(() -> {
-			BufferedImage full = null;
+		ChatMedia.runAsync(() -> {
 			try {
-				if (isImageFile(image)) {
-					full = ImageIO.read(image);
-				} else if (previewable(image)) {
-					// Video frames, waveforms and model renders, as the project panel shows them.
-					full = DynamicPreview.thumbnail(image.toPath(), THUMB_MAX_SIDE, 0);
+				BufferedImage thumb = DynamicPreview.thumbnail(image.toPath(), THUMB_MAX_SIDE, 0);
+				if (thumb != null) {
+					thumbnails.put(image, thumb);
+					return;
 				}
 			} catch (Throwable e) {
 				// Drawn as a placeholder, or as a file card.
 			}
-			if (full != null) {
-				thumbnails.put(image, scaleDown(full, THUMB_MAX_SIDE));
-			} else {
-				thumbnailsFailed.add(image);
-			}
-		}, "Chat-Thumbnail");
-		loader.setDaemon(true);
-		loader.start();
+			thumbnailsFailed.add(image);
+		});
 		return null;
 	}
 
@@ -5890,12 +5882,6 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			return true;
 		}
 		return false;
-	}
-
-	private static boolean isImageFile(File file) {
-		String name = file.getName().toLowerCase(Locale.ROOT);
-		return file.isFile() && (name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg")
-				|| name.endsWith(".gif") || name.endsWith(".webp") || name.endsWith(".bmp"));
 	}
 
 	private void insertText(String text) {

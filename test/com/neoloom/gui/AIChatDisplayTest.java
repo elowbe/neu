@@ -14,7 +14,9 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 
 import javax.imageio.ImageIO;
 
@@ -206,6 +208,7 @@ public final class AIChatDisplayTest {
 		check(!chat.exportMessages().toString().contains("Tool: inspect"), "tool output stays out of model context");
 
 		checkSnips(panel, chat);
+		checkWebp(chat, projects);
 
 		// Screenshots of the other states, for eyeballing.
 		chat.clearInput();
@@ -367,6 +370,25 @@ public final class AIChatDisplayTest {
 		check(!chat.canUndoNewChat(), "sending a message ends the undo window");
 		chat.clearChat();
 		chat.clearChat();
+	}
+
+	private static void checkWebp(AIChatDisplay chat, Path folder) throws Exception {
+		// A translucent red 1200 × 600 lossless WebP.
+		String data = "UklGRj4AAABXRUJQVlA4TDIAAAAvr8SVEAcQ/Y/+BQAU6f9/iuh/6n//+9///ve///3vf//73//+97///e9///vf//4fHQ==";
+		File file = Files.write(folder.resolve("picture.webp"), Base64.getDecoder().decode(data)).toFile();
+		check(chat.attachImageFile(file), "WebP attachment accepted");
+		render(chat, null);
+		Map<?, ?> thumbnails = (Map<?, ?>) get(chat, "thumbnails");
+		ToolMedia tool = ToolMedia.from("data:image/webp;base64," + data, folder);
+		tool.requestThumbnail();
+		long deadline = System.nanoTime() + 5_000_000_000L;
+		while ((!thumbnails.containsKey(file) || tool.thumbnail == null) && System.nanoTime() < deadline) Thread.sleep(10);
+		BufferedImage thumb = (BufferedImage) thumbnails.get(file);
+		check(thumb != null && thumb.getWidth() == 360 && thumb.getHeight() == 180, "WebP composer thumbnail");
+		check(tool.thumbnail != null && tool.thumbnail.getWidth() == 240 && tool.thumbnail.getRGB(0, 0) == 0x7fff0000,
+				"WebP tool thumbnail with alpha");
+		check(((BufferedImage) tool.loadOriginal()).getWidth() == 1200, "WebP original opens at full resolution");
+		chat.getConversation().draftImages.remove(file);
 	}
 
 	/** Attached snips: composer thumbnails, image-only sends, bubbles, history, and the crop math. */

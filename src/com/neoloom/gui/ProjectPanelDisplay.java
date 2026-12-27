@@ -39,9 +39,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
-import javax.imageio.ImageIO;
-import javax.imageio.ImageReader;
-import javax.imageio.stream.ImageInputStream;
 import javax.swing.Icon;
 
 import org.json.JSONArray;
@@ -55,6 +52,7 @@ import com.jinteractive.main.ButtonType;
 import com.jinteractive.main.Camera;
 import com.jinteractive.main.GraphicsPanel;
 import com.jinteractive.math.Vector2D;
+import com.jinteractive.media.ImagePreview;
 import com.neoloom.main.Neu;
 import com.neoloom.project.GitService;
 import com.neoloom.project.GitService.Branch;
@@ -1590,6 +1588,7 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 	// Resource previews and dragging resources onto the graph
 
 	private static final float PREVIEW_DELAY = 0.35f;
+	private static final long MAX_IMAGE_PREVIEW_BYTES = 1L << 30;
 	private static final int PREVIEW_MAX_W = 260;
 	private static final int PREVIEW_MAX_H = 200;
 	private static final int DRAG_THRESHOLD = 6;
@@ -1613,7 +1612,7 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 				}
 			});
 	private final Set<String> previewsLoading = ConcurrentHashMap.newKeySet();
-	private File previewFile;
+	private volatile File previewFile;
 	private Rectangle2D.Float previewRow;
 	private float previewHover;
 	private boolean previewShown;
@@ -1625,22 +1624,26 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 	/** True while the drag is over the agent chat, where releasing attaches the file. */
 	private boolean dragOverChat;
 
-	/** The res/ file a hit's row stands for, or null when it isn't one. */
-	private File resourceFile(String key) {
-		if (key == null || !key.startsWith("file:" + NeuProject.RES_DIR + "/")) {
+	/** Images can live anywhere in the project. Other media previews are for resources. */
+	private File previewFileFor(String key) {
+		NeuProject project = session.project();
+		if (project == null || key == null || !key.startsWith("file:")) {
 			return null;
 		}
-		NeuProject project = session.project();
-		return project == null ? null : new File(project.root(), key.substring("file:".length()));
-	}
-
-	private static boolean isMedia(File file) {
-		return file != null && file.isFile() && DynamicPreview.supportedPath(file.toPath());
+		String path = key.substring("file:".length());
+		File file = new File(project.root(), path);
+		boolean supported = path.startsWith(NeuProject.RES_DIR + "/")
+				? DynamicPreview.supportedPath(file.toPath()) : DynamicPreview.imagePath(file.toPath());
+		return supported && file.isFile() ? file : null;
 	}
 
 	private void trackMediaHover(Hit hit, float delta) {
-		File file = hit == null || resourceDragging || menu != null || resizing ? null : resourceFile(hit.key());
-		if (!isMedia(file)) {
+		// The menu destroys itself on selection or an outside click.
+		if (menu != null && menu.isDestroyed()) {
+			menu = null;
+		}
+		File file = hit == null || resourceDragging || menu != null || resizing ? null : previewFileFor(hit.key());
+		if (file == null) {
 			previewFile = null;
 			previewRow = null;
 			previewHover = 0;
@@ -1669,7 +1672,10 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 		}
 		PREVIEW_LOADER.execute(() -> {
 			try {
-				previews.put(key, loadPreview(file));
+				// Skip queued work for rows the pointer has already left.
+				if (file.equals(previewFile)) {
+					previews.put(key, loadPreview(file));
+				}
 			} finally {
 				previewsLoading.remove(key);
 			}
@@ -1684,23 +1690,27 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 		case "obj", "stl", "glb" -> "3D model";
 		default -> "Image";
 		};
-		StringBuilder detail = new StringBuilder();
-		if (kind.equals("Image")) {
-			String size = imageSize(file);
-			detail.append(size == null ? kind : size);
-		} else {
-			detail.append(kind);
-		}
-		detail.append("  ·  ").append(extension.toUpperCase(Locale.ROOT)).append("  ·  ")
-				.append(ChatMedia.humanSize(file.length()));
+		long bytes = file.length();
+		String info = extension.toUpperCase(Locale.ROOT) + "  ·  " + ChatMedia.humanSize(bytes);
 		BufferedImage image = null;
+		String detail = kind;
 		try {
-			// Twice the shown size so the card stays sharp on HiDPI screens
-			image = DynamicPreview.thumbnail(file.toPath(), PREVIEW_MAX_W * 2, 0);
+			// Twice the shown size so the card stays sharp on HiDPI screens.
+			int size = PREVIEW_MAX_W * 2;
+			if (kind.equals("Image")) {
+				if (bytes > MAX_IMAGE_PREVIEW_BYTES) {
+					return new MediaPreview(null, "Over 1 GB  ·  " + info, false);
+				}
+				ImagePreview preview = ImagePreview.read(file, size);
+				image = preview.image();
+				detail = preview.width() + " × " + preview.height();
+			} else {
+				image = DynamicPreview.thumbnail(file.toPath(), size, 0);
+			}
 		} catch (Throwable e) {
-			detail.append("  ·  no preview");
+			info += "  ·  no preview";
 		}
-		return new MediaPreview(image, detail.toString(), kind.equals("Video"));
+		return new MediaPreview(image, detail + "  ·  " + info, kind.equals("Video"));
 	}
 
 	private static String extensionOf(String name) {
@@ -1708,29 +1718,7 @@ public final class ProjectPanelDisplay extends Display implements KeyListener, F
 		return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
 	}
 
-	/** "1920 × 1080" from the image header, without decoding the pixels. */
-	private static String imageSize(File file) {
-		try (ImageInputStream input = ImageIO.createImageInputStream(file)) {
-			if (input == null) {
-				return null;
-			}
-			var readers = ImageIO.getImageReaders(input);
-			if (!readers.hasNext()) {
-				return null;
-			}
-			ImageReader reader = readers.next();
-			try {
-				reader.setInput(input, true, true);
-				return reader.getWidth(0) + " × " + reader.getHeight(0);
-			} finally {
-				reader.dispose();
-			}
-		} catch (Exception e) {
-			return null;
-		}
-	}
-
-	/** The hover card beside the panel showing the hovered res/ media file. */
+	/** The hover card beside the panel showing the hovered media file. */
 	private void drawMediaPreview(Graphics2D g, float w) {
 		File file = previewFile;
 		Rectangle2D.Float row = previewRow;

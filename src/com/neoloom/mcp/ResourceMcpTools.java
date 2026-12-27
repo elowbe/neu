@@ -3,7 +3,6 @@ package com.neoloom.mcp;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -52,6 +51,7 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 
+import com.jinteractive.media.ImagePreview;
 import com.neoloom.main.NeuGraph;
 import com.neoloom.mcp.McpServer.CallContext;
 import com.neoloom.mcp.McpServer.Tool;
@@ -571,23 +571,16 @@ public final class ResourceMcpTools {
 			return ToolResult.error(file + " is " + humanSize(size) + "; view_image handles up to "
 					+ humanSize(MAX_IMAGE_FILE_BYTES) + ".");
 		}
-		byte[] raw = Files.readAllBytes(file);
-		BufferedImage image = ImageIO.read(new ByteArrayInputStream(raw));
-		if (image == null) {
-			// ImageIO has no WebP reader; small files go through as they are.
-			return raw.length <= MAX_IMAGE_BYTES && !"image/bmp".equals(mimeType)
-					? ToolResult.image(file + " (" + humanSize(size) + ")", raw, mimeType)
-					: ToolResult.error("Could not decode " + file + ".");
+		ImagePreview preview = ImagePreview.read(file.toFile(), MAX_IMAGE_SIDE);
+		String description = file + " (" + preview.width() + "x" + preview.height() + ")";
+		boolean resized = Math.max(preview.width(), preview.height()) > MAX_IMAGE_SIDE;
+		if (!resized && size <= MAX_IMAGE_BYTES && !"image/bmp".equals(mimeType)) {
+			return ToolResult.image(description, Files.readAllBytes(file), mimeType);
 		}
-		String description = file + " (" + image.getWidth() + "x" + image.getHeight() + ")";
-		int longest = Math.max(image.getWidth(), image.getHeight());
-		if (longest <= MAX_IMAGE_SIDE && raw.length <= MAX_IMAGE_BYTES && !"image/bmp".equals(mimeType)) {
-			return ToolResult.image(description, raw, mimeType);
-		}
-		BufferedImage scaled = scaleToFit(image, MAX_IMAGE_SIDE);
+		BufferedImage scaled = preview.image();
 		ByteArrayOutputStream png = new ByteArrayOutputStream();
 		ImageIO.write(scaled, "png", png);
-		if (scaled != image) {
+		if (resized) {
 			description += ", shown at " + scaled.getWidth() + "x" + scaled.getHeight();
 		}
 		return ToolResult.image(description, png.toByteArray(), "image/png");
