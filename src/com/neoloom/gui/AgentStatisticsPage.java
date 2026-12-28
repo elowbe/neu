@@ -312,8 +312,7 @@ final class AgentStatisticsPage implements SettingsDisplay.SettingsPage {
 			}
 			y += 12;
 		}
-		text(g, "Ollama & local models", x, y + 16, w, titleFont(), TEXT);
-		return empty(g, x, y + 29, w, "Local inference has no plan quota. Ollama does not report account limits here.");
+		return y;
 	}
 
 	private String claudeIssues() {

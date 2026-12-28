@@ -82,7 +82,9 @@ class AgentStatisticsPageTest {
 				page.onScroll(settings, -40, area);
 				g.clearRect(0, 0, image.getWidth(), image.getHeight());
 				page.draw(settings, g, area);
-				assertFalse(java.util.Arrays.equals(before, image.getRGB(15, 85, 708, 440, null, 0, 708)));
+				int[] after = image.getRGB(15, 85, 708, 440, null, 0, 708);
+				if (tab.equals("limits")) assertArrayEquals(before, after, "Codex and Claude fit without scrolling");
+				else assertFalse(java.util.Arrays.equals(before, after));
 			}
 			assertEquals(1, queries.get());
 			page.onMouseDown(settings, new Vector2D(670, 30), area);
