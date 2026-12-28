@@ -2,6 +2,7 @@ package com.neoloom.mcp;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
@@ -10,6 +11,11 @@ public interface McpAgent {
 
 	/** Receives progress while a run is in flight. Called from worker threads. */
 	interface Listener {
+		/** A separate stream for one child. Returning null leaves the run headless. */
+		default SubagentListener onSubagent(int id, String model, String task, Map<String, List<String>> access, Runnable stop) {
+			return null;
+		}
+
 		/** Opt in to the live checklist for this run. Headless runs skip it. */
 		default AgentTodos todos() {
 			return null;
@@ -23,6 +29,15 @@ public interface McpAgent {
 		 * of the answer; shown so the user can follow how the model works.
 		 */
 		default void onThinking(String delta) {
+		}
+
+		/** Preserve provider call ids for parallel calls, and the original input for the inspector. */
+		default void onToolStart(String callId, String tool, Object input) {
+			onToolCall(tool, traceArguments(input));
+		}
+
+		default void onToolEnd(String callId, String tool, boolean error, String text, List<String> media) {
+			onToolResult(tool, error, text, media);
 		}
 
 		/** The agent is about to call a tool. */
@@ -51,6 +66,11 @@ public interface McpAgent {
 		}
 	}
 
+	interface SubagentListener extends Listener {
+		/** Exactly once, including cancellation before the worker starts. */
+		void onEnd(String answer, Throwable failure);
+	}
+
 	/**
 	 * @param model           "provider:model" as shown in the model picker
 	 * @param reasoningEffort the picker's effort value, may be null
@@ -64,9 +84,16 @@ public interface McpAgent {
 	 *                        lists their paths too, for backends that cannot take
 	 *                        them directly and must use view_image
 	 * @param videos          current video attachments requiring a full Codex upload
+	 * @param scoped          only use the explicitly scoped MCP tools for this task
 	 */
 	record Request(String model, String reasoningEffort, String systemPrompt, String prompt, String endpoint,
-			String token, BooleanSupplier cancelled, String claudeConfigDir, List<Path> images, List<Path> videos) {
+			String token, BooleanSupplier cancelled, String claudeConfigDir, List<Path> images, List<Path> videos,
+			boolean scoped) {
+
+		public Request(String model, String reasoningEffort, String systemPrompt, String prompt, String endpoint,
+				String token, BooleanSupplier cancelled, String claudeConfigDir, List<Path> images, List<Path> videos) {
+			this(model, reasoningEffort, systemPrompt, prompt, endpoint, token, cancelled, claudeConfigDir, images, videos, false);
+		}
 
 		public Request {
 			images = images == null ? List.of() : List.copyOf(images);
@@ -105,9 +132,9 @@ public interface McpAgent {
 		}
 	}
 
-	/** Longest tool-call arguments a listener is given. */
+	/** Maximum length of the compact tool input preview. */
 	int TRACE_ARGUMENT_CHARS = 2_400;
-	/** Longest tool result a listener is given. */
+	/** Maximum length of the compact tool result preview. */
 	int TRACE_RESULT_CHARS = 4_000;
 
 	/**
@@ -115,8 +142,11 @@ public interface McpAgent {
 	 * so its lines stay readable, otherwise the JSON. Capped at
 	 * {@link #TRACE_ARGUMENT_CHARS}.
 	 */
-	static String traceArguments(org.json.JSONObject arguments) {
-		if (arguments == null || arguments.isEmpty()) {
+	static String traceArguments(Object input) {
+		if (!(input instanceof org.json.JSONObject arguments)) {
+			return input == null ? "" : excerpt(input.toString(), TRACE_ARGUMENT_CHARS);
+		}
+		if (arguments.isEmpty()) {
 			return "";
 		}
 		if (arguments.length() <= 2 && arguments.opt("script") instanceof String script) {

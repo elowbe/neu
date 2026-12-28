@@ -17,6 +17,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import com.loom.LoomSettings;
+import com.loom.agent.stats.AgentStats;
 import com.loom.localmodels.LocalModelManager;
 import com.loom.ollama.OllamaUtility;
 
@@ -270,6 +271,8 @@ public final class OllamaAgentProvider implements AgentProvider {
 					}
 				}
 				if (chunk.optBoolean("done", false)) {
+					AgentStats.tokens("ollama:" + body.optString("model"), chunk.optLong("prompt_eval_count"),
+							0, 0, 0, chunk.optLong("eval_count"));
 					break;
 				}
 				if (thinkingBudget > 0 && thinkingChunks >= thinkingBudget && content.length() == 0

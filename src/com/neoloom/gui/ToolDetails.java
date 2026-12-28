@@ -60,6 +60,11 @@ final class ToolDetails {
 		}
 
 		static Result capture(String text, List<String> media, Path folder, Function<String, Object> resolve) {
+			return capture(text, media, folder, resolve, false);
+		}
+
+		static Result capture(String text, List<String> media, Path folder, Function<String, Object> resolve,
+				boolean keepOriginal) {
 			// Called on the tool worker. Keep files, not large base64 strings, in chat history.
 			List<File> files = new ArrayList<>();
 			for (String block : media) {
@@ -70,7 +75,7 @@ final class ToolDetails {
 					// A malformed attachment must not hide the text or fail the agent run.
 				}
 			}
-			String shown = McpAgent.excerpt(text, MAX_RESULT_CHARS);
+			String shown = keepOriginal && text != null ? text : McpAgent.excerpt(text, MAX_RESULT_CHARS);
 			if (shown.isEmpty() && !media.isEmpty() && files.isEmpty()) shown = "Media preview unavailable.";
 			Object parsed = json(text == null ? "" : text);
 			if (parsed instanceof String) parsed = shown;
@@ -137,9 +142,14 @@ final class ToolDetails {
 	private Theme theme;
 
 	ToolDetails(String detail, Result result, boolean error) {
+		this(detail, result, error, null);
+	}
+
+	ToolDetails(String detail, Result result, boolean error, String originalInput) {
 		folder = result == null ? null : result.folder();
 		int marker = detail.indexOf("\n→ ");
 		String input = marker >= 0 ? detail.substring(0, marker) : detail.startsWith("→ ") ? "" : detail;
+		if (originalInput != null) input = originalInput;
 		String output = result != null ? result.text() : marker >= 0 ? detail.substring(marker + 3)
 				: detail.startsWith("→ ") ? detail.substring(2) : "";
 		if (error && output.startsWith("Error: ")) output = output.substring(7);
@@ -216,7 +226,7 @@ final class ToolDetails {
 	}
 
 	/** Accept whole JSON values, including fenced results. Never discard trailing text. */
-	private static Object json(String raw) {
+	static Object json(String raw) {
 		String text = raw.strip();
 		if (text.startsWith("```") && text.endsWith("```") && text.indexOf('\n') >= 0 && text.length() > 6)
 			text = text.substring(text.indexOf('\n') + 1, text.length() - 3).strip();

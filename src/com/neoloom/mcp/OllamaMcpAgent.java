@@ -15,6 +15,7 @@ import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.loom.agent.stats.AgentStats;
 import com.loom.localmodels.LocalModelManager;
 import com.neoloom.main.AgentGuidance;
 import com.neoloom.mcp.McpClient.CallResult;
@@ -154,7 +155,7 @@ public final class OllamaMcpAgent implements McpAgent {
 
 			JSONObject body = new JSONObject().put("model", model).put("messages", new JSONArray(messages))
 					.put("options", options(numCtx, numPredict));
-			if (nativeTools) {
+			if (nativeTools && !tools.isEmpty()) {
 				body.put("tools", ollamaTools(tools));
 				if (retryingGlimmerCall) {
 					// Keep the native-format hint out of later turns, especially a text fallback.
@@ -173,6 +174,7 @@ public final class OllamaMcpAgent implements McpAgent {
 				// Text-protocol replies carry raw JSON, so they are shown once parsed.
 				result = ollama.chat(body, nativeTools ? filter::accept : null, listener::onThinking, request.cancelled(),
 						listener::keepWaiting);
+				AgentStats.tokens("ollama:" + model, result.promptTokens(), 0, 0, 0, result.outputTokens());
 			} catch (OllamaException e) {
 				boolean missingWrapper = e.missingGlimmerWrapper();
 				if (nativeTools && missingWrapper && !retryingGlimmerCall) {
@@ -288,13 +290,13 @@ public final class OllamaMcpAgent implements McpAgent {
 				checkCancelled(request);
 				String resultText;
 				boolean isError;
+				listener.onToolStart(null, call.name(), call.arguments());
 				if (!toolNames.contains(call.name())) {
 					resultText = "There is no tool named '" + call.name() + "'. Available tools: "
 							+ String.join(", ", toolNames) + ".";
 					isError = true;
 					listener.onToolResult(call.name(), true, resultText);
 				} else {
-					listener.onToolCall(call.name(), McpAgent.traceArguments(call.arguments()));
 					List<String> images = List.of();
 					try {
 						CallResult callResult = mcp.callTool(call.name(), call.arguments(), TOOL_TIMEOUT);
@@ -342,6 +344,7 @@ public final class OllamaMcpAgent implements McpAgent {
 		StreamFilter filter = new StreamFilter(listener);
 		ChatResult wrapUp = ollama.chat(body, filter::accept, listener::onThinking, request.cancelled(),
 				listener::keepWaiting);
+		AgentStats.tokens("ollama:" + model, wrapUp.promptTokens(), 0, 0, 0, wrapUp.outputTokens());
 		filter.finish();
 		return ToolCallParser.stripThinking(wrapUp.content());
 	}
@@ -430,13 +433,14 @@ public final class OllamaMcpAgent implements McpAgent {
 	}
 
 	static String systemPrompt(String base, List<ToolInfo> tools, boolean nativeTools) {
-		if (nativeTools) {
+		if (nativeTools || tools.isEmpty()) {
 			return base;
 		}
 		StringBuilder prompt = new StringBuilder(base == null ? "" : base);
 		prompt.append("\n\n# Calling tools\n");
 		prompt.append("You call a tool by replying with a JSON object on its own, inside <tool_call> tags:\n");
-		prompt.append("<tool_call>{\"name\": \"get_graph\", \"arguments\": {}}</tool_call>\n");
+		prompt.append("<tool_call>{\"name\": \"").append(tools.getFirst().name())
+				.append("\", \"arguments\": {}}</tool_call>\n");
 		prompt.append("Call one tool per reply and wait for its result, which arrives in the next message. ");
 		prompt.append("When the task is done, reply in plain text with no tool call.\n\n");
 		prompt.append("Available tools:\n");

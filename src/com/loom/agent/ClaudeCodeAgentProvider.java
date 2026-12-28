@@ -12,6 +12,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import com.loom.CliChatUtil;
+import com.loom.agent.stats.CliUsage;
 
 /**
  * Claude through the locally installed Claude Code CLI. The run uses the session's
@@ -111,7 +112,8 @@ public final class ClaudeCodeAgentProvider implements AgentProvider {
 			}
 
 			Parser parser = new Parser(events, server != null);
-			CliProcess.Result result = process.run(command, env, stdin, workDir, parser::accept,
+			CliProcess.Result result = process.run(command, env, stdin, workDir,
+					CliUsage.claude(request.model(), request.claudeConfigDir(), parser::accept),
 					() -> cancelled || events.isCancelled());
 			if (parser.error != null) {
 				throw new IOException(parser.error);

@@ -16,6 +16,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import com.jinteractive.main.Env;
+import com.loom.agent.stats.AgentStats;
 import com.loom.graph.Graph;
 import com.loom.graph.nodes.LFM3TextNode;
 import com.loom.localmodels.LocalModelManager;
@@ -146,13 +147,13 @@ public final class LocalMcpAgent implements McpAgent {
 				JSONObject arguments = conform(call.arguments(), schemas.get(call.name()));
 				String resultText;
 				boolean isError;
+				listener.onToolStart(null, call.name(), arguments);
 				if (!toolNames.contains(call.name())) {
 					resultText = "There is no tool named '" + call.name() + "'. Available tools: "
 							+ String.join(", ", toolNames) + ".";
 					isError = true;
 					listener.onToolResult(call.name(), true, resultText);
 				} else {
-					listener.onToolCall(call.name(), McpAgent.traceArguments(arguments));
 					List<String> images = List.of();
 					try {
 						CallResult callResult = mcp.callTool(call.name(), arguments, TOOL_TIMEOUT);
@@ -319,7 +320,11 @@ public final class LocalMcpAgent implements McpAgent {
 				cancelled.check();
 				staging = Files.createTempDirectory("neu-local-agent-");
 				relay = relayStatus(listener);
-				return bridge.submit(job, staging, TIMEOUT_SECONDS);
+				JSONObject response = bridge.submit(job, staging, TIMEOUT_SECONDS);
+				var usage = response.optJSONObject("usage");
+				if (usage != null) AgentStats.tokens(PROVIDER + ":" + LFM3_TEXT, usage.optLong("input_tokens"),
+						usage.optLong("cached_tokens"), 0, 0, usage.optLong("output_tokens"));
+				return response;
 			} finally {
 				active = null;
 				if (relay != null) {

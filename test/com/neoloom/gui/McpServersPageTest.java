@@ -49,6 +49,9 @@ class McpServersPageTest {
 			click(settings, 486, 148); // Disable the built-in.
 			click(settings, 899, 320);
 			type(panel, settings, "9821");
+			click(settings, 300, 204); // Select the built-in ComfyUI server.
+			settings.draw(g);
+			click(settings, 486, 148);
 			click(settings, 906, 80);
 			settings.draw(g);
 			type(panel, settings, "library");
@@ -77,16 +80,18 @@ class McpServersPageTest {
 			JSONObject saved = LoomSettings.loadOrCreate();
 			assertEquals("keep", saved.getString("unrelated"));
 			var servers = saved.getJSONArray(McpServerConfig.SETTINGS_KEY);
-			assertEquals(3, servers.length());
+			assertEquals(4, servers.length());
 			assertFalse(servers.getJSONObject(0).getBoolean("enabled"));
+			assertEquals("comfyui", servers.getJSONObject(1).getString("type"));
+			assertFalse(servers.getJSONObject(1).getBoolean("enabled"));
 			assertEquals("9821", servers.getJSONObject(0).getString("port"));
-			assertEquals("Bearer ${TOKEN}", servers.getJSONObject(1).getJSONObject("headers").getString("Authorization"));
-			assertEquals("a b", servers.getJSONObject(2).getJSONArray("args").getString(0));
+			assertEquals("Bearer ${TOKEN}", servers.getJSONObject(2).getJSONObject("headers").getString("Authorization"));
+			assertEquals("a b", servers.getJSONObject(3).getJSONArray("args").getString(0));
 			assertNull(new McpServersPage(saved).validate());
 			click(settings, 906, 147);
 			click(settings, 906, 147);
 			page.save();
-			assertEquals(2, LoomSettings.loadOrCreate().getJSONArray(McpServerConfig.SETTINGS_KEY).length());
+			assertEquals(3, LoomSettings.loadOrCreate().getJSONArray(McpServerConfig.SETTINGS_KEY).length());
 			settings.selectPage("ai.agent");
 			settings.draw(g);
 		} finally {

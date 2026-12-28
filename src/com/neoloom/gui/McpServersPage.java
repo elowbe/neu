@@ -16,12 +16,14 @@ import org.json.JSONParserConfiguration;
 
 import com.jinteractive.math.Vector2D;
 import com.loom.LoomSettings;
+import com.loom.comfyui.LoomComfyUI;
 import com.neoloom.gui.SettingsDisplay.PageInfo;
 import com.neoloom.gui.SettingsDisplay.TextEditor;
 import com.neoloom.mcp.BlenderBridge;
 import com.neoloom.mcp.McpConnections;
 import com.neoloom.mcp.McpServerConfig;
 import com.neoloom.mcp.McpServerConfig.Blender;
+import com.neoloom.mcp.McpServerConfig.ComfyUI;
 import com.neoloom.mcp.McpServerConfig.Http;
 import com.neoloom.mcp.McpServerConfig.Stdio;
 
@@ -29,7 +31,13 @@ import com.neoloom.mcp.McpServerConfig.Stdio;
 final class McpServersPage implements SettingsDisplay.SettingsPage {
 	private static final int ROW = 52;
 	private static final JSONParserConfiguration STRICT = new JSONParserConfiguration().withStrictMode();
-	private enum Kind { BLENDER, HTTP, STDIO }
+	private enum Kind {
+		BLENDER, COMFYUI, HTTP, STDIO;
+
+		boolean builtin() {
+			return this == BLENDER || this == COMFYUI;
+		}
+	}
 
 	private static final class Draft {
 		final Kind kind;
@@ -52,12 +60,14 @@ final class McpServersPage implements SettingsDisplay.SettingsPage {
 		Draft(McpServerConfig config) {
 			this(switch (config.connection()) {
 			case Blender b -> Kind.BLENDER;
+			case ComfyUI c -> Kind.COMFYUI;
 			case Http h -> Kind.HTTP;
 			case Stdio s -> Kind.STDIO;
 			});
 			name.setValue(config.name());
 			enabled = config.enabled();
 			switch (config.connection()) {
+			case ComfyUI c -> {}
 			case Blender b -> {
 				host.setValue(b.host());
 				port.setValue(b.port());
@@ -77,6 +87,7 @@ final class McpServersPage implements SettingsDisplay.SettingsPage {
 
 		List<TextEditor> fields() {
 			return switch (kind) {
+			case COMFYUI -> List.of();
 			case BLENDER -> List.of(host, port);
 			case HTTP -> List.of(name, url, headers);
 			case STDIO -> List.of(name, command, args, cwd, env);
@@ -85,6 +96,7 @@ final class McpServersPage implements SettingsDisplay.SettingsPage {
 
 		McpServerConfig config() {
 			return new McpServerConfig(name.getValue(), enabled, switch (kind) {
+			case COMFYUI -> new ComfyUI();
 			case BLENDER -> new Blender(host.getValue(), port.getValue());
 			case HTTP -> new Http(url.getValue(), values(headers));
 			case STDIO -> new Stdio(command.getValue(), arguments(), cwd.getValue(), values(env));
@@ -167,7 +179,7 @@ final class McpServersPage implements SettingsDisplay.SettingsPage {
 		x = detail.x + 16;
 		right -= 16;
 		int width = right - x;
-		boolean builtin = selected.kind == Kind.BLENDER;
+		boolean builtin = selected.kind.builtin();
 		toggle.setBounds(x, y + 12, 102, 28);
 		ui.registerButtonCursorBounds(toggle);
 		NeuUI.checkbox(g, new Rectangle(x, y + 16, 20, 20), selected.enabled ? 1f : 0f, ui.hover("mcpOn", toggle));
@@ -182,7 +194,13 @@ final class McpServersPage implements SettingsDisplay.SettingsPage {
 					confirmRemove ? NeuUI.ButtonStyle.DANGER_FILLED : NeuUI.ButtonStyle.DANGER);
 		}
 		NeuUI.divider(g, x, y + 50, width);
-		if (builtin) {
+		if (selected.kind == Kind.COMFYUI) {
+			label(g, "ComfyUI", x, y + 80);
+			help(g, "Build, run and add workflows as Auto ComfyUI nodes.", x, y + 103);
+			label(g, "Server URL", x, y + 150);
+			help(g, NeuUI.fit(g.getFontMetrics(NeuUI.smallFont()), LoomComfyUI.baseUrl(), width), x, y + 173);
+			help(g, "Change this URL in Artificial Intelligence → ComfyUI.", x, y + 200);
+		} else if (selected.kind == Kind.BLENDER) {
 			label(g, "Blender", x, y + 80);
 			help(g, "Open Blender 5.1 or later and start the Blender Lab MCP add-on.", x, y + 103);
 			help(g, "Neu can inspect the scene, run Python, render views and export models.", x, y + 123);
@@ -232,13 +250,17 @@ final class McpServersPage implements SettingsDisplay.SettingsPage {
 			ui.registerButtonCursorBounds(entry.row.intersection(list));
 			float hover = ui.hover(entry, entry.row);
 			NeuUI.selection(g, entry.row, entry == selected ? 0.85f : hover * 0.35f, entry == selected);
-			String name = entry.kind == Kind.BLENDER ? "Blender" : entry.name.getValue().strip();
+			String name = switch (entry.kind) {
+			case BLENDER -> "Blender";
+			case COMFYUI -> "ComfyUI";
+			default -> entry.name.getValue().strip();
+			};
 			int x = entry.row.x + 12;
 			g.setFont(NeuUI.buttonFont());
 			g.setColor(NeuUI.TEXT);
 			g.drawString(NeuUI.fit(g.getFontMetrics(), name.isEmpty() ? "New server" : name, list.width - 34),
 					x, entry.row.y + 20);
-			String type = switch (entry.kind) { case BLENDER -> "Built-in"; case HTTP -> "HTTP"; case STDIO -> "Stdio"; };
+			String type = switch (entry.kind) { case BLENDER, COMFYUI -> "Built-in"; case HTTP -> "HTTP"; case STDIO -> "Stdio"; };
 			help(g, type + (entry.enabled ? "  ·  Enabled" : "  ·  Off"), x, entry.row.y + 38);
 		}
 		g.setClip(clip);
@@ -274,7 +296,7 @@ final class McpServersPage implements SettingsDisplay.SettingsPage {
 	@Override public void onMouseDown(SettingsDisplay ui, Vector2D local, Rectangle area) {
 		int x = (int) local.x, y = (int) local.y;
 		ui.clearEditorFocus();
-		if (selected.kind != Kind.BLENDER && remove.contains(x, y)) {
+		if (!selected.kind.builtin() && remove.contains(x, y)) {
 			if (confirmRemove) {
 				entries.remove(selected);
 				select(entries.getFirst());

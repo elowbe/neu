@@ -23,6 +23,7 @@ import java.awt.event.KeyListener;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseListener;
 import java.io.File;
+import java.nio.file.Path;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -121,6 +122,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private static final int CHAT_PAD_BOTTOM = 16;
 	private static final int SCROLLBAR_ROOM = 8;
 	private static final int GUTTER = 20;
+	private static final int SUBAGENT_MAX_HEIGHT = 360;
+	private static final int LOG_PAD = 8;
+	private static final int LOG_RAIL = 14;
 	private static final int MESSAGE_GAP = 18;
 	private static final int TOOL_GAP = 4;
 	private static final int STATUS_GAP = 10;
@@ -185,7 +189,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	/** How a message is drawn. */
 	private enum Kind {
-		USER, ASSISTANT, THINKING, TOOL, STATUS, ERROR, INTERACTIVE
+		USER, ASSISTANT, THINKING, TOOL, STATUS, ERROR, INTERACTIVE, SUBAGENT
 	}
 
 	/** Commands offered when the input starts with '/'. */
@@ -223,6 +227,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	}
 
 	private static final String HIT_TOOL = "tool";
+	private static final String HIT_ACCESS = "subagent-access";
+	private static final String HIT_SUBAGENT = "subagent";
+	private static final String HIT_STOP_CHILD = "stop-subagent";
 	private static final String HIT_GROUP = "group";
 	private static final String HIT_CHIP = "chip";
 	private static final String HIT_JUMP = "jump";
@@ -241,6 +248,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	// Chat scrolling: the message list's area and scroll state
 	private final ChatViewport view = new ChatViewport();
+	private ChatViewport draggedViewport;
 	private int scrollDragStartY;
 	private float scrollDragStartPos;
 
@@ -326,6 +334,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	// UI Buttons
 	private Rectangle modelButton;
+	private final Rectangle subagentButton = new Rectangle();
+	/** Empty follows the parent. An explicit model stays pinned even while its server is offline. */
+	private String subagentModel = "";
+	private boolean choosingSubagent;
 	private Rectangle claudeConfigButton;
 	private final Rectangle thinkingButton = new Rectangle();
 	private Rectangle newChatButton;
@@ -347,21 +359,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private int maxDropdownScrollOffset = 0;
 	private Rectangle modelDropdownRect; // viewport rect for dropdown
 
-	private static class ModelItem {
-		Rectangle bounds;
-		String provider;
-		String model; // null when header
-		boolean header;
+	private record ModelItem(Rectangle bounds, String id) {}
 
-		ModelItem(Rectangle bounds, String provider, String model, boolean header) {
-			this.bounds = bounds;
-			this.provider = provider;
-			this.model = model;
-			this.header = header;
-		}
-	}
-
-	private List<ModelItem> modelDropdownItems = new ArrayList<>();
+	private final List<ModelItem> modelDropdownItems = new ArrayList<>();
 
 	// Thinking level per effort group ("openai", "anthropic", "local"); set from
 	// the AI settings page.
@@ -392,6 +392,71 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	// Countdown completion callback (similar spirit to ConfirmCallback)
 	public interface CountdownCallback {
 		void onComplete();
+	}
+
+	/** One independent log. Only its header belongs to the parent conversation. */
+	static final class SubagentLog {
+		final ChatMessage header;
+		final int id;
+		final String model, summary;
+		final Conversation transcript;
+		final ChatViewport viewport = new ChatViewport();
+		// Older saved chats did not record a grant. Never infer it from today's settings.
+		final Map<String, List<String>> access;
+		final int toolCount;
+		final ChatViewport accessView = new ChatViewport();
+		boolean showingAccess;
+		private ChatMessage accessMessage;
+		private final long started = System.nanoTime();
+		private volatile long duration;
+		private volatile Runnable stop;
+
+		SubagentLog(ChatMessage header, int id, String model, Conversation transcript, Runnable stop, long duration,
+				Map<String, List<String>> access) {
+			this.access = access;
+			toolCount = access == null ? 0 : access.values().stream().mapToInt(List::size).sum();
+			accessView.scrollToTop();
+			this.header = header;
+			this.id = id;
+			this.model = model;
+			this.transcript = transcript;
+			this.stop = stop;
+			this.duration = duration;
+			summary = transcript.messages.isEmpty() ? "" : transcript.messages.getFirst().content.strip().replaceAll("\\s+", " ");
+		}
+
+		List<ChatMessage> visibleMessages() {
+			if (!showingAccess) return List.copyOf(transcript.messages);
+			if (accessMessage == null) {
+				StringBuilder text = new StringBuilder();
+				if (access.isEmpty()) text.append("No MCP tools are available to this subagent.");
+				access.forEach((server, names) -> {
+					if (!text.isEmpty()) text.append("\n\n");
+					text.append("**").append(server).append("** · ").append(names.size());
+					for (String tool : names) text.append("\n`").append(tool).append("`");
+				});
+				accessMessage = new ChatMessage(header.id + "_access", ChatMessage.MessageRole.SYSTEM, text.toString());
+				accessMessage.exportable = false;
+			}
+			return List.of(accessMessage);
+		}
+
+		long elapsedMillis() {
+			long fixed = duration;
+			return fixed < 0 ? (System.nanoTime() - started) / 1_000_000 : fixed;
+		}
+
+		synchronized void requestStop() {
+			if (stop == null) return;
+			Thread.ofVirtual().name("Stop subagent " + id).start(stop);
+			stop = null;
+		}
+
+		synchronized void finish(ChatMessage.MessageState state) {
+			duration = elapsedMillis();
+			stop = null;
+			header.setState(state);
+		}
 	}
 
 	/**
@@ -455,6 +520,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		// Rendering state
 		private boolean expanded;
 		volatile ToolDetails.Result toolResult;
+		volatile String toolInput;
+		SubagentLog subagent;
 		private ToolDetails details;
 		private ToolDetails.Result renderedResult;
 		private int detailsVersion = -1;
@@ -684,29 +751,32 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			selectedModel = availableModels.get(0);
 		}
 		restoreSavedModel();
+		String child = savedModel(SUBAGENT_MODEL_KEY);
+		if (child != null) subagentModel = child;
 		// Auto-populate Ollama models in background
 		refreshOllamaModelsAsync();
 	}
 
 	private static final String SELECTED_MODEL_KEY = "selectedModel";
+	private static final String SUBAGENT_MODEL_KEY = "subagentModel";
 
 	private static Preferences preferences() {
 		return Preferences.userRoot().node("com/neoloom/aichat");
 	}
 
 	/** The model last picked in the selector, or null. */
-	private static String savedModel() {
+	private static String savedModel(String key) {
 		try {
-			String saved = preferences().get(SELECTED_MODEL_KEY, null);
+			String saved = preferences().get(key, null);
 			return saved == null || saved.isBlank() ? null : saved;
 		} catch (Exception e) {
 			return null;
 		}
 	}
 
-	private static void saveModel(String model) {
+	private static void saveModel(String key, String model) {
 		try {
-			preferences().put(SELECTED_MODEL_KEY, model);
+			preferences().put(key, model);
 			preferences().flush();
 		} catch (Exception e) {
 			// Preferences unavailable: the choice just won't persist
@@ -715,7 +785,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	/** Selects the saved model if it is currently available. */
 	private boolean restoreSavedModel() {
-		String saved = savedModel();
+		String saved = savedModel(SELECTED_MODEL_KEY);
 		if (saved != null && availableModels.contains(saved)) {
 			selectedModel = saved;
 			return true;
@@ -963,13 +1033,24 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int titleX = r.x + 14;
 		g2d.setColor(TEXT_COLOR);
 		g2d.drawString("Agent", titleX, NeuUI.baseline(tfm, headerMid));
+		int maxChildWidth = Math.min(300, newChatButton.x - titleX - 136);
+		String childLabel = "Subagents · Same as parent";
+		if (!subagentModel.isEmpty()) {
+			String label = modelDisplayName(subagentModel);
+			childLabel = "Subagents · " + label.substring(label.indexOf(':') + 1);
+		} else if (bfm.stringWidth(childLabel) + 36 > maxChildWidth) {
+			childLabel = "Subagents · Parent";
+		}
+		int childWidth = Math.min(maxChildWidth, bfm.stringWidth(childLabel) + 36);
+		subagentButton.setBounds(newChatButton.x - childWidth - 8, newChatButton.y, childWidth, 28);
+		drawPill(g2d, subagentButton, null, null, childLabel, modelDropdownOpen && choosingSubagent, true);
 		if (conversation.isRunning()) {
 			g2d.setFont(NeuUI.smallFont());
 			FontMetrics sfm = g2d.getFontMetrics();
 			String status = conversation.isStopping() ? "stopping…" : "working…";
 			int statusX = titleX + tfm.stringWidth("Agent") + 8;
 			g2d.setColor(NeuUI.accent());
-			g2d.drawString(ellipsize(sfm, status, Math.max(0, newChatButton.x - 8 - statusX)), statusX,
+			g2d.drawString(ellipsize(sfm, status, Math.max(0, subagentButton.x - 8 - statusX)), statusX,
 					NeuUI.baseline(sfm, headerMid));
 		}
 
@@ -1063,7 +1144,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		String provider = separator < 0 ? "" : model.substring(0, separator);
 		model = model.substring(separator + 1);
 		drawPill(g2d, modelButton, icon(FontAwesome.BOLT, 13, NeuUI.accent()), provider, model,
-				modelDropdownOpen, true);
+				modelDropdownOpen && !choosingSubagent, true);
 	}
 
 	private static Icon icon(IconCode code, int size, Color color) {
@@ -1122,7 +1203,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	 * and only once there is a profile to choose or a session pinned to one.
 	 */
 	private boolean showClaudeConfigPicker() {
-		return EFFORT_GROUP_ANTHROPIC.equals(providerFor(selectedModel)) && (claudeConfigProfiles.size() > 1
+		return (EFFORT_GROUP_ANTHROPIC.equals(providerFor(selectedModel))
+				|| EFFORT_GROUP_ANTHROPIC.equals(providerFor(subagentModel))) && (claudeConfigProfiles.size() > 1
 				|| (conversation.claudeConfigDir != null && !conversation.claudeConfigDir.isEmpty()));
 	}
 
@@ -1225,15 +1307,26 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return ChatMarkdown.ellipsize(fm, text, maxWidth);
 	}
 
+	private void openModelDropdown(boolean subagent) {
+		choosingSubagent = subagent;
+		modelDropdownOpen = true;
+		dropdownScrollOffset = 0;
+		modelDropdownRect = null;
+		modelDropdownItems.clear();
+		refreshOllamaModelsAsync();
+	}
+
 	private void drawModelDropdown(Graphics2D g2d) {
-		int dropdownX = modelButton.x;
-		int dropdownY = modelButton.y + modelButton.height + 6;
-		int dropdownWidth = Math.max(modelButton.width, 260);
+		Rectangle anchor = choosingSubagent ? subagentButton : modelButton;
+		int dropdownWidth = Math.max(anchor.width, 260);
+		int dropdownX = choosingSubagent ? anchor.x + anchor.width - dropdownWidth : anchor.x;
+		int dropdownY = anchor.y + anchor.height + 6;
+		String selected = choosingSubagent ? subagentModel : selectedModel;
 		int rowHeight = 28;
 		int maxViewportHeight = Math.max(120, Math.min(500, height - dropdownY - PADDING));
 
 		// Precompute total content height: headers + models
-		int rows = 0;
+		int rows = choosingSubagent ? 1 : 0;
 		for (Map.Entry<String, List<String>> e : providerModels.entrySet()) {
 			rows += 1; // header
 			rows += e.getValue().size();
@@ -1253,8 +1346,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		modelDropdownItems.clear();
 		boolean anyHovered = false;
 		int yCursor = dropdownY + 4 - dropdownScrollOffset;
-		g2d.setFont(theme.body);
-		FontMetrics fm = g2d.getFontMetrics();
+		if (choosingSubagent) {
+			Rectangle same = new Rectangle(dropdownX, yCursor, dropdownWidth, rowHeight);
+			modelDropdownItems.add(new ModelItem(same, ""));
+			drawMenuRow(g2d, same, "Same as parent", null, selected.isEmpty(), true);
+			anyHovered = same.contains(lastMouse);
+			yCursor += rowHeight;
+		}
 
 		for (Map.Entry<String, List<String>> e : providerModels.entrySet()) {
 			String provider = e.getKey();
@@ -1262,23 +1360,19 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 			// Header row (non-clickable)
 			Rectangle headerRect = new Rectangle(dropdownX, yCursor, dropdownWidth, rowHeight);
-			modelDropdownItems.add(new ModelItem(null, provider, null, true));
 			NeuUI.sectionLabel(g2d, provider.toUpperCase(Locale.ROOT), headerRect.x + 14,
 					Math.round(NeuUI.baseline(g2d.getFontMetrics(NeuUI.labelFont()), headerRect.y + headerRect.height / 2f + 2)));
 			yCursor += rowHeight;
 
 			for (String model : models) {
 				Rectangle itemRect = new Rectangle(dropdownX, yCursor, dropdownWidth, rowHeight);
-				ModelItem item = new ModelItem(itemRect, provider, model, false);
-				modelDropdownItems.add(item);
-				if (itemRect.y + itemRect.height >= dropdownY && itemRect.y <= dropdownY + viewportHeight) {
-					String fullName = item.provider + ":" + item.model;
+				String fullName = provider + ":" + model;
+				modelDropdownItems.add(new ModelItem(itemRect, fullName));
+				if (itemRect.intersects(modelDropdownRect)) {
 					anyHovered |= itemRect.contains(lastMouse);
 					String label = modelDisplayName(fullName);
 					drawMenuRow(g2d, itemRect, label.substring(label.indexOf(':') + 1), null,
-							fullName.equals(selectedModel), true);
-				} else {
-					item.bounds = null;
+							fullName.equals(selected), true);
 				}
 				yCursor += rowHeight;
 			}
@@ -1310,6 +1404,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		List<ChatMessage> snapshot = new ArrayList<>(source);
 		boolean working = conv.isRunning();
 		if (snapshot.isEmpty() && !working) {
+			vp.logs = List.of();
+			vp.scrollThumb.setBounds(0, 0, 0, 0);
 			vp.maxScrollOffset = 0;
 			vp.scrollPos = vp.scrollTarget = 0;
 			if (emptyState) {
@@ -1321,59 +1417,113 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int x = area.x + CHAT_PAD_X;
 		int w = area.width - CHAT_PAD_X * 2 - SCROLLBAR_ROOM;
 
-		// One measuring pass drives drawing, hit-testing and the scroll range, so
-		// they can never disagree about where content ends.
-		List<Row> rows = groupToolRuns(snapshot);
-		int n = rows.size();
-		int[] heights = new int[n];
-		int[] gaps = new int[n];
-		int total = CHAT_PAD_TOP;
-		for (int i = 0; i < n; i++) {
-			Row row = rows.get(i);
-			heights[i] = row.isGroupHeader() ? toolRowHeight(g2d) : messageHeight(g2d, row.message(), w);
-			gaps[i] = i == 0 ? 0 : gapBetween(rows.get(i - 1), row);
-			total += gaps[i] + heights[i];
-		}
-		int workingHeight = workingRowHeight(g2d);
-		if (working) {
-			total += (n == 0 ? 0 : MESSAGE_GAP) + workingHeight;
-		}
-		total += CHAT_PAD_BOTTOM;
-		vp.measureContent(total);
+		// The parent reserves just the visible height of each log. Its complete layout
+		// still drives the child's scrollbar, clipping and message interaction.
+		int logLimit = Math.min(SUBAGENT_MAX_HEIGHT, Math.max(1, area.height / 2));
+		Transcript layout = measureTranscript(g2d, snapshot, w, logLimit);
+		int workingHeight = working ? workingRowHeight(g2d) : 0;
+		int workingGap = working && !snapshot.isEmpty() ? MESSAGE_GAP : 0;
+		vp.measureContent(CHAT_PAD_TOP + layout.height + workingGap + workingHeight + CHAT_PAD_BOTTOM);
 		updateScroll(vp);
 
 		Shape oldClip = g2d.getClip();
 		g2d.clip(area);
-		boolean mouseInChat = area.contains(mx, my);
 		int y = area.y + CHAT_PAD_TOP - Math.round(vp.scrollPos);
-		for (int i = 0; i < n; i++) {
-			y += gaps[i];
-			Row row = rows.get(i);
-			Rectangle box = new Rectangle(x, y, w, heights[i]);
-			if (row.isGroupHeader()) {
-				if (y + heights[i] >= area.y && y <= area.y + area.height) {
-					drawGroupHeader(g2d, row, box, mx, my, hits);
-				}
-				y += heights[i];
-				continue;
-			}
-			ChatMessage message = row.message();
-			boxes.add(new MessageBox(message, box));
-			if (y + heights[i] >= area.y && y <= area.y + area.height) {
-				boolean hover = mouseInChat && new Rectangle(x - CHAT_PAD_X, y - 4, area.width, heights[i] + 8)
-						.contains(mx, my);
-				drawMessage(g2d, message, box, hover, mx, my, hits);
-			}
-			y += heights[i];
-		}
+		drawRows(g2d, vp, layout, x, y, w, mx, my, hits, boxes);
 		if (working) {
-			y += n == 0 ? 0 : MESSAGE_GAP;
-			drawWorkingRow(g2d, conv, x, y, w, workingHeight);
+			drawWorkingRow(g2d, conv, x, y + layout.height + workingGap, w, workingHeight);
 		}
 		g2d.setClip(oldClip);
-
 		drawScrollbar(g2d, vp, mx, my);
 		drawJumpToLatest(g2d, vp, mx, my, hits);
+	}
+
+	private record Transcript(List<MeasuredRow> rows, int height) {}
+	private record MeasuredRow(Row row, int gap, int height, Transcript log, int visibleHeight) {}
+
+	private Transcript measureTranscript(Graphics2D g, List<ChatMessage> messages, int width, int logLimit) {
+		List<Row> rows = groupToolRuns(messages);
+		List<MeasuredRow> measured = new ArrayList<>(rows.size());
+		int total = 0;
+		Row previous = null;
+		for (Row row : rows) {
+			ChatMessage m = row.message();
+			int height = row.isGroupHeader() ? toolRowHeight(g) : messageHeight(g, m, width);
+			int gap = previous == null ? 0 : gapBetween(previous, row);
+			Transcript log = null;
+			int visible = 0;
+			if (m != null && m.subagent != null && m.expanded) {
+				log = measureTranscript(g, m.subagent.visibleMessages(), width - GUTTER - LOG_RAIL, logLimit);
+				visible = Math.min(logLimit, log.height + 2 * LOG_PAD);
+			}
+			measured.add(new MeasuredRow(row, gap, height, log, visible));
+			total += gap + height + visible;
+			previous = row;
+		}
+		return new Transcript(measured, total);
+	}
+
+	private void drawRows(Graphics2D g, ChatViewport vp, Transcript layout, int x, int y, int width,
+			int mx, int my, List<ChatMarkdown.Hit> hits, List<MessageBox> boxes) {
+		Rectangle area = vp.area;
+		boolean mouseInChat = area.contains(mx, my);
+		List<ChatViewport> visibleLogs = new ArrayList<>();
+		for (MeasuredRow item : layout.rows) {
+			y += item.gap;
+			Row row = item.row;
+			Rectangle box = new Rectangle(x, y, width, item.height);
+			boolean visible = area.intersects(box);
+			if (row.isGroupHeader()) {
+				if (visible) drawGroupHeader(g, row, box, mx, my, hits);
+			} else {
+				ChatMessage message = row.message();
+				boxes.add(new MessageBox(message, box));
+				if (visible) {
+					boolean hover = mouseInChat && my >= y - 4 && my < y + item.height + 4;
+					drawMessage(g, message, box, hover, mx, my, hits);
+				}
+			}
+			y += item.height;
+			if (item.log != null) {
+				Rectangle body = new Rectangle(x, y, width, item.visibleHeight);
+				if (area.intersects(body)) {
+					SubagentLog log = row.message().subagent;
+					ChatViewport child = log.showingAccess ? log.accessView : log.viewport;
+					visibleLogs.add(child);
+					drawLog(g, child, item.log, body, mx, my, hits, boxes, !log.showingAccess);
+				}
+				y += item.visibleHeight;
+			}
+		}
+		vp.logs = visibleLogs;
+	}
+
+	private void drawLog(Graphics2D g, ChatViewport child, Transcript layout, Rectangle body, int mx, int my,
+			List<ChatMarkdown.Hit> hits, List<MessageBox> boxes, boolean liveLog) {
+		child.setArea(body);
+		child.measureContent(layout.height + 2 * LOG_PAD);
+		updateScroll(child);
+		Shape clip = g.getClip();
+		g.clip(body);
+		g.setColor(USER_BUBBLE_BORDER);
+		g.fillRect(body.x + 9, body.y, 2, body.height);
+		int firstHit = hits.size(), firstBox = boxes.size();
+		drawRows(g, child, layout, body.x + GUTTER, body.y + LOG_PAD - Math.round(child.scrollPos),
+				body.width - GUTTER - LOG_RAIL, mx, my, hits, boxes);
+		drawScrollbar(g, child, mx, my);
+		if (liveLog) drawJumpToLatest(g, child, mx, my, hits);
+		Rectangle visible = g.getClipBounds();
+		g.setClip(clip);
+
+		// Clipping graphics alone would leave hidden links and tools clickable over adjacent cards.
+		hits.subList(firstHit, hits.size()).removeIf(hit -> !clipTo(hit.bounds, visible));
+		boxes.subList(firstBox, boxes.size()).removeIf(box -> !clipTo(box.bounds, visible));
+	}
+
+	private static boolean clipTo(Rectangle bounds, Rectangle visible) {
+		if (!visible.intersects(bounds)) return false;
+		if (!visible.contains(bounds)) bounds.setBounds(bounds.intersection(visible));
+		return true;
 	}
 
 	/** Eases the scroll position toward its target; follows the bottom when stuck to it. */
@@ -1407,13 +1557,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	private static void drawScrollbar(Graphics2D g2d, ChatViewport vp, int mx, int my) {
 		Rectangle area = vp.area;
-		if (vp.maxScrollOffset <= 0) {
+		if (vp.maxScrollOffset <= 0 || area.height < 32) {
 			vp.scrollThumb.setBounds(0, 0, 0, 0);
 			return;
 		}
 		int railY = area.y + 4;
 		int railH = area.height - 8;
-		int thumbH = Math.max(24, (railH * railH) / (railH + vp.maxScrollOffset));
+		int thumbH = Math.min(railH, Math.max(24, (railH * railH) / (railH + vp.maxScrollOffset)));
 		int thumbY = railY + Math.round(vp.scrollPos * (railH - thumbH) / Math.max(1, vp.maxScrollOffset));
 		int barX = area.x + area.width - 6;
 		vp.scrollThumb.setBounds(barX - 6, thumbY, 14, thumbH);
@@ -1424,7 +1574,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	private void drawJumpToLatest(Graphics2D g2d, ChatViewport vp, int mx, int my, List<ChatMarkdown.Hit> hits) {
 		Rectangle area = vp.area;
-		if (vp.stickToBottom || vp.maxScrollOffset - vp.scrollPos < 24) {
+		if (area.height < 80 || vp.stickToBottom || vp.maxScrollOffset - vp.scrollPos < 24) {
 			return;
 		}
 		g2d.setFont(theme.small);
@@ -1448,7 +1598,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		g2d.drawLine(ax + 4, ay, ax, ay + 4);
 		g2d.setStroke(old);
 		g2d.drawString(text, r.x + 24, r.y + (h + fm.getAscent()) / 2 - 1);
-		hits.add(new ChatMarkdown.Hit(r, HIT_JUMP, null, null));
+		hits.add(new ChatMarkdown.Hit(r, HIT_JUMP, null, vp));
 	}
 
 	private void drawEmptyState(Graphics2D g2d, Rectangle area, int mx, int my, List<ChatMarkdown.Hit> hits) {
@@ -1535,6 +1685,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	// ------------------------------------------------------------------
 
 	private Kind kindOf(ChatMessage m) {
+		if (m.subagent != null) return Kind.SUBAGENT;
 		if (m.type != MessageType.TEXT) {
 			return Kind.INTERACTIVE;
 		}
@@ -1650,6 +1801,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		Kind kind = kindOf(m);
 		int line = g2d.getFontMetrics(theme.body).getHeight();
 		switch (kind) {
+		case SUBAGENT:
+			return g2d.getFontMetrics(theme.bold).getHeight() + g2d.getFontMetrics(theme.small).getHeight() + 20;
 		case USER: {
 			int inner = userBubbleMax(w) - USER_PAD_X * 2;
 			List<Rectangle> thumbs = thumbLayout(m.images, inner, MESSAGE_THUMB);
@@ -1710,6 +1863,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			List<ChatMarkdown.Hit> hits) {
 		Kind kind = kindOf(m);
 		switch (kind) {
+		case SUBAGENT:
+			drawSubagent(g2d, m, box, mx, my, hits);
+			break;
 		case USER:
 			drawUserMessage(g2d, m, box, hover, mx, my, hits);
 			break;
@@ -1732,6 +1888,91 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			drawInteractiveMessage(g2d, m, box, mx, my, hits);
 			break;
 		}
+	}
+
+	private void drawSubagent(Graphics2D g, ChatMessage m, Rectangle box, int mx, int my,
+			List<ChatMarkdown.Hit> hits) {
+		SubagentLog log = m.subagent;
+		FontMetrics bold = g.getFontMetrics(theme.bold);
+		FontMetrics small = g.getFontMetrics(theme.small);
+		int cy = box.y + 8 + bold.getHeight() / 2;
+		int left = box.x + 26, right = box.x + box.width - 10;
+		boolean hover = box.contains(mx, my);
+		g.setColor(hover ? INPUT_BACKGROUND : USER_BUBBLE);
+		g.fillRoundRect(box.x, box.y, box.width, box.height, 14, 14);
+		g.setColor(hover ? SECONDARY_TEXT : USER_BUBBLE_BORDER);
+		g.drawRoundRect(box.x, box.y, box.width - 1, box.height - 1, 14, 14);
+		drawDisclosure(g, box.x + 12, cy, m.expanded, TEXT_COLOR);
+		g.setFont(theme.small);
+		ChatMessage.MessageState state = m.state;
+		boolean running = state == ChatMessage.MessageState.STREAMING;
+		boolean canStop = running && log.stop != null;
+		if (canStop) {
+			int width = small.stringWidth("Stop") + 18;
+			Rectangle stop = new Rectangle(right - width, cy - 11, width, 22);
+			g.setColor(stop.contains(mx, my) ? ERROR_CARD : BUTTON_HOVER);
+			g.fillRoundRect(stop.x, stop.y, width, stop.height, 10, 10);
+			g.setColor(stop.contains(mx, my) ? ERROR_COLOR : TEXT_COLOR);
+			g.drawString("Stop", stop.x + 9, NeuUI.baseline(small, cy));
+			hits.add(new ChatMarkdown.Hit(stop, HIT_STOP_CHILD, null, m));
+			right = stop.x - 10;
+		}
+		String status = switch (state) {
+		case COMPLETE -> "Completed";
+		case ERROR -> "Failed";
+		case CANCELLED -> "Cancelled";
+		default -> canStop ? "Running" : "Stopping";
+		};
+		long elapsed = log.elapsedMillis();
+		String time = elapsed < 1000 && !running ? elapsed + "ms" : formatElapsed(elapsed);
+		String detail = status + " · " + time;
+		right -= small.stringWidth(detail);
+		g.setColor(switch (state) {
+		case COMPLETE -> SUCCESS_COLOR;
+		case ERROR -> ERROR_COLOR;
+		case CANCELLED -> SECONDARY_TEXT;
+		default -> NeuUI.INFO;
+		});
+		g.drawString(detail, right, NeuUI.baseline(small, cy));
+		if (running) {
+			drawSpinner(g, right - 12, cy, NeuUI.INFO, System.currentTimeMillis());
+			right -= 22;
+		}
+		g.setColor(TEXT_COLOR);
+		g.setFont(theme.bold);
+		String title = "Subagent " + log.id;
+		g.drawString(title, left, NeuUI.baseline(bold, cy));
+		int modelX = left + bold.stringWidth(title) + 10;
+		g.setColor(SECONDARY_TEXT);
+		g.setFont(theme.small);
+		String metadata = log.model;
+		if (m.expanded) {
+			int calls = 0;
+			for (ChatMessage child : log.transcript.messages) if (child.isToolCall()) calls++;
+			metadata = calls + (calls == 1 ? " tool call" : " tool calls");
+		}
+		g.drawString(ellipsize(small, metadata, Math.max(0, right - modelX - 10)), modelX, NeuUI.baseline(small, cy));
+		int baseline = box.y + box.height - 8 - small.getDescent();
+		int textRight = box.x + box.width - 10;
+		Rectangle toggle = new Rectangle(box);
+		if (canStop) toggle.width -= small.stringWidth("Stop") + 28;
+		if (log.access != null) {
+			String label = log.showingAccess ? "Back to log"
+					: "Access · " + log.toolCount + (log.toolCount == 1 ? " tool" : " tools");
+			int width = small.stringWidth(label) + 12;
+			Rectangle button = new Rectangle(textRight - width, baseline - small.getAscent() - 2,
+					width, small.getHeight() + 4);
+			g.setColor(button.contains(mx, my) ? BUTTON_HOVER : USER_BUBBLE_BORDER);
+			g.fillRoundRect(button.x, button.y, button.width, button.height, 9, 9);
+			g.setColor(button.contains(mx, my) ? TEXT_COLOR : NeuUI.INFO);
+			g.drawString(label, button.x + 6, baseline);
+			hits.add(new ChatMarkdown.Hit(button, HIT_ACCESS, null, m));
+			textRight = button.x - 8;
+			toggle.width = button.x - box.x;
+		}
+		g.setColor(SECONDARY_TEXT);
+		g.drawString(ellipsize(small, m.expanded ? log.model : log.summary, textRight - left), left, baseline);
+		hits.add(new ChatMarkdown.Hit(toggle, HIT_SUBAGENT, null, m));
 	}
 
 	private void drawUserMessage(Graphics2D g2d, ChatMessage m, Rectangle box, boolean hover, int mx, int my,
@@ -1844,7 +2085,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (m.details == null || m.detailsVersion != m.version || m.renderedResult != result) {
 			m.detailsVersion = m.version;
 			m.renderedResult = result;
-			m.details = new ToolDetails(toolDetail(m), result, m.state == ChatMessage.MessageState.ERROR);
+			m.details = new ToolDetails(toolDetail(m), result, m.state == ChatMessage.MessageState.ERROR, m.toolInput);
 		}
 		return m.details;
 	}
@@ -3271,12 +3512,12 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (isDragging) {
 			dragSelectTo(mouse);
 		}
-		if (view.draggingScrollbar) {
-			int railH = view.area.height - 8;
-			int travel = Math.max(1, railH - view.scrollThumb.height);
-			view.stickToBottom = false;
-			view.scrollTarget = Math.max(0, Math.min(view.maxScrollOffset,
-					scrollDragStartPos + (mouse.y - scrollDragStartY) * (float) view.maxScrollOffset / travel));
+		ChatViewport drag = draggedViewport;
+		if (drag != null) {
+			int travel = Math.max(1, drag.area.height - 8 - drag.scrollThumb.height);
+			drag.stickToBottom = false;
+			drag.scrollTarget = Math.clamp(scrollDragStartPos
+					+ (mouse.y - scrollDragStartY) * (float) drag.maxScrollOffset / travel, 0, drag.maxScrollOffset);
 		}
 
 		// Hovering a suggestion row selects it, but only when the mouse actually moves,
@@ -3338,7 +3579,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (suggestionsOpen && suggestionRect != null && suggestionRect.contains(p)) {
 			return HAND_CURSOR;
 		}
-		if (modelButton.contains(p) || claudeConfigButton.contains(p) || thinkingButton.contains(p)
+		if (modelButton.contains(p) || subagentButton.contains(p) || claudeConfigButton.contains(p) || thinkingButton.contains(p)
 				|| newChatButton.contains(p) || conversation.checklist.bounds.contains(p)
 				|| sendButton.contains(p) || stopButton.contains(p) || snipButton.contains(p)
 				|| attachmentAt(p) >= 0 || hitAt(p) != null || isOverConfirmButtons(p)) {
@@ -3359,7 +3600,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				continue;
 			}
 			// Content scrolled under the toolbar or composer is not clickable.
-			if (hit.owner instanceof ChatMessage && !view.area.contains(p)) {
+			if ((hit.owner instanceof ChatMessage || hit.owner instanceof ChatViewport) && !view.area.contains(p)) {
 				continue;
 			}
 			return hit;
@@ -3421,16 +3662,18 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 
 		if (modelDropdownOpen) {
-			if (!modelButton.contains(p)) {
+			if (modelDropdownRect != null && modelDropdownRect.contains(p)) {
 				for (ModelItem item : modelDropdownItems) {
-					if (!item.header && item.bounds != null && item.bounds.contains(p)) {
-						selectedModel = item.provider + ":" + item.model;
-						saveModel(selectedModel);
-						if (callback != null) {
-							callback.onModelChanged(selectedModel);
-						}
-						break;
+					if (!item.bounds().contains(p)) continue;
+					if (choosingSubagent) {
+						subagentModel = item.id();
+						saveModel(SUBAGENT_MODEL_KEY, subagentModel);
+					} else {
+						selectedModel = item.id();
+						saveModel(SELECTED_MODEL_KEY, selectedModel);
+						if (callback != null) callback.onModelChanged(selectedModel);
 					}
+					break;
 				}
 			}
 			modelDropdownOpen = false;
@@ -3475,9 +3718,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			return;
 		}
 
-		if (modelButton.contains(p)) {
-			modelDropdownOpen = true;
-			refreshOllamaModelsAsync();
+		if (modelButton.contains(p) || subagentButton.contains(p)) {
+			openModelDropdown(subagentButton.contains(p));
 			return;
 		}
 		if (thinkingButton.contains(p)) {
@@ -3524,10 +3766,12 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			}
 			return;
 		}
-		if (view.scrollThumb.width > 0 && view.scrollThumb.contains(p)) {
-			view.draggingScrollbar = true;
+		ChatViewport scroll = view.at(p.x, p.y);
+		if (scroll.scrollThumb.contains(p)) {
+			draggedViewport = scroll;
+			scroll.draggingScrollbar = true;
 			scrollDragStartY = p.y;
-			scrollDragStartPos = view.scrollPos;
+			scrollDragStartPos = scroll.scrollPos;
 			return;
 		}
 		if (handleConfirmButtonsClick(p)) {
@@ -3570,6 +3814,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	private void handleHit(ChatMarkdown.Hit hit, ChatViewport viewport) {
 		ChatMessage owner = hit.owner instanceof ChatMessage ? (ChatMessage) hit.owner : null;
+		if (owner != null) viewport = viewport.at(hit.bounds.getCenterX(), hit.bounds.getCenterY());
 		switch (hit.kind) {
 		case ChatMarkdown.HIT_LINK:
 			if (callback != null && hit.payload != null) {
@@ -3607,6 +3852,19 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				if (owner.expanded && owner.isToolCall()) viewport.revealExpansion(hit.bounds);
 			}
 			break;
+		case HIT_STOP_CHILD:
+			owner.subagent.requestStop();
+			break;
+		case HIT_ACCESS:
+			owner.subagent.showingAccess = !owner.subagent.showingAccess;
+			owner.expanded = true;
+			viewport.revealExpansion(hit.bounds);
+			break;
+		case HIT_SUBAGENT:
+			owner.subagent.showingAccess = false;
+			owner.expanded = !owner.expanded;
+			if (owner.expanded) viewport.revealExpansion(hit.bounds);
+			break;
 		case HIT_GROUP:
 			if (owner != null) {
 				owner.groupExpanded = !owner.groupExpanded;
@@ -3618,7 +3876,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			Display.setFocused(this);
 			break;
 		case HIT_JUMP:
-			jumpToLatest();
+			ChatViewport target = (ChatViewport) hit.owner;
+			target.scrollTarget = target.maxScrollOffset;
+			target.unreadBelow = false;
 			break;
 		case HIT_IMAGE:
 			if (callback != null) {
@@ -3638,11 +3898,6 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			}
 		}
 		return -1;
-	}
-
-	private void jumpToLatest() {
-		view.scrollTarget = view.maxScrollOffset;
-		view.unreadBelow = false;
 	}
 
 	/** Extends the selection to the mouse while dragging, scrolling the input at its edges. */
@@ -3765,7 +4020,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	@Override
 	public void onMouseUp(Vector2D mouse, ButtonType button) {
 		isDragging = false;
-		view.draggingScrollbar = false;
+		if (draggedViewport != null) {
+			draggedViewport.draggingScrollbar = false;
+			draggedViewport = null;
+		}
 		if (button == ButtonType.LEFT && isHovered()) {
 			ChatMessage clickedMessage = messageAt(relative(mouse));
 			if (clickedMessage != null && callback != null) {
@@ -3816,7 +4074,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			inputScrollOffset = Math.max(0, Math.min(maxInputScrollOffset, inputScrollOffset - amount * step));
 			return;
 		}
-		scrollChatBy(-amount * SCROLL_STEP);
+		view.scrollAt(p, -amount * SCROLL_STEP);
 	}
 
 	/** Scrolls the chat by {@code pixels} (positive is down), leaving follow mode when moving up. */
@@ -4247,8 +4505,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			}
 			break;
 		case MODEL:
-			modelDropdownOpen = true;
-			refreshOllamaModelsAsync();
+			openModelDropdown(false);
 			break;
 		case COPY: {
 			for (int i = messages.size() - 1; i >= 0; i--) {
@@ -4427,6 +4684,18 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			this.stopping = stopping;
 		}
 
+		ChatMessage addSubagent(int id, String model, String task, Map<String, List<String>> access, Runnable stop) {
+			ChatMessage card = new ChatMessage(nextId(), ChatMessage.MessageRole.SYSTEM,
+					"Subagent " + id + " · " + model, ChatMessage.MessageState.STREAMING);
+			card.exportable = false;
+			Conversation transcript = new Conversation(owner);
+			transcript.addMessage(ChatMessage.MessageRole.USER, task);
+			card.subagent = new SubagentLog(card, id, model, transcript, stop, -1, access);
+			messages.add(card);
+			follow(false);
+			return card;
+		}
+
 		public boolean isEmpty() {
 			return messages.isEmpty();
 		}
@@ -4576,12 +4845,29 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 
 		/** Immutable copies for the session writer. Tool previews stay out of model context. */
+		private record SavedSubagent(int id, String model, long elapsed, List<SavedMessage> messages,
+				Map<String, List<String>> access) {}
+		private record SavedTool(String input, String output, List<File> attachments, String folder) {}
+
 		private record SavedMessage(String id, ChatMessage.MessageRole role, String content,
-				ChatMessage.MessageState state, long timestamp, boolean exportable, List<File> images) {
+				ChatMessage.MessageState state, long timestamp, boolean exportable, List<File> images,
+				SavedSubagent subagent, SavedTool tool) {
 			JSONObject json() {
 				JSONObject value = new JSONObject().put("id", id).put("role", role.name()).put("content", content)
 						.put("state", state.name()).put("timestamp", timestamp).put("exportable", exportable);
 				if (!images.isEmpty()) value.put("images", filePaths(images));
+				if (subagent != null) {
+					JSONArray rows = new JSONArray();
+					for (SavedMessage message : subagent.messages) rows.put(message.json());
+					JSONObject child = new JSONObject().put("id", subagent.id).put("model", subagent.model)
+							.put("elapsed", subagent.elapsed).put("messages", rows);
+					if (subagent.access != null) child.put("access", new JSONObject(subagent.access));
+					value.put("subagent", child);
+				}
+				if (tool != null) {
+					value.put("tool", new JSONObject().put("input", tool.input).put("output", tool.output)
+							.put("attachments", filePaths(tool.attachments)).put("folder", tool.folder));
+				}
 				return value;
 			}
 		}
@@ -4603,27 +4889,32 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 		/** Keep the original mention text. exportMessages expands it for the current project at send time. */
 		public Snapshot snapshot() {
+			return new Snapshot(savedMessages(false), owner.conversation == this ? owner.getInputText() : draft,
+					List.copyOf(draftImages), claudeConfigDir, claudeConfigLabel, running);
+		}
+
+		private List<SavedMessage> savedMessages(boolean nested) {
 			List<SavedMessage> rows = new ArrayList<>();
 			for (ChatMessage m : messages) {
 				if (m.thinking || m.type == MessageType.COUNTDOWN || m.type == MessageType.CONFIRM) continue;
-				rows.add(new SavedMessage(m.id, m.role, m.content, m.state, m.timestamp, m.exportable, m.images));
+				SubagentLog log = m.subagent;
+				SavedSubagent child = log == null ? null : new SavedSubagent(log.id, log.model,
+						log.elapsedMillis(), log.transcript.savedMessages(true), log.access);
+				SavedTool tool = null;
+				if (nested && m.isToolCall()) {
+					ToolDetails.Result result = m.toolResult;
+					tool = new SavedTool(m.toolInput, result == null ? null : result.text(),
+							result == null ? List.of() : result.attachments(),
+							result == null || result.folder() == null ? null : result.folder().toString());
+				}
+				rows.add(new SavedMessage(m.id, m.role, m.content, m.state, m.timestamp, m.exportable, m.images, child, tool));
 			}
-			return new Snapshot(List.copyOf(rows), owner.conversation == this ? owner.getInputText() : draft,
-					List.copyOf(draftImages), claudeConfigDir, claudeConfigLabel, running);
+			return List.copyOf(rows);
 		}
 
 		/** Loads an idle tab. Callbacks, tool handles and credentials belong to the old process. */
 		public void restore(JSONObject saved, AgentSession session) {
-			JSONArray rows = saved.getJSONArray("messages");
-			List<ChatMessage> restored = new ArrayList<>();
-			for (int i = 0; i < rows.length(); i++) {
-				ChatMessage m = readMessage(rows.getJSONObject(i), i);
-				switch (m.state) {
-				case SENDING, STREAMING, WAITING -> m.state = ChatMessage.MessageState.CANCELLED;
-				default -> {}
-				}
-				restored.add(m);
-			}
+			List<ChatMessage> restored = restoreMessages(saved.getJSONArray("messages"), false);
 			String config = saved.optString("configDir", null);
 			if (config != null) session.bind(config);
 			claudeConfigDir = config;
@@ -4637,6 +4928,48 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				notice.exportable = false;
 				messages.add(notice);
 			}
+		}
+
+		private List<ChatMessage> restoreMessages(JSONArray rows, boolean nested) {
+			List<ChatMessage> restored = new ArrayList<>();
+			for (int i = 0; i < rows.length(); i++) {
+				ChatMessage m = readMessage(rows.getJSONObject(i), i);
+				switch (m.state) {
+				case SENDING, STREAMING, WAITING -> m.state = ChatMessage.MessageState.CANCELLED;
+				default -> {}
+				}
+				JSONObject child = rows.getJSONObject(i).optJSONObject("subagent");
+				if (!nested && child != null) {
+					Conversation transcript = new Conversation(owner);
+					transcript.messages.addAll(restoreMessages(child.getJSONArray("messages"), true));
+					m.exportable = false;
+					JSONObject savedAccess = child.optJSONObject("access");
+					Map<String, List<String>> access = null;
+					if (savedAccess != null) {
+						access = new LinkedHashMap<>();
+						for (String server : savedAccess.keySet().stream().sorted().toList()) {
+							JSONArray names = savedAccess.getJSONArray(server);
+							List<String> tools = new ArrayList<>();
+							for (int j = 0; j < names.length(); j++) tools.add(names.getString(j));
+							access.put(server, List.copyOf(tools));
+						}
+					}
+					m.subagent = new SubagentLog(m, child.getInt("id"), child.getString("model"), transcript,
+							null, Math.max(0, child.optLong("elapsed")), access);
+				}
+				JSONObject tool = rows.getJSONObject(i).optJSONObject("tool");
+				if (nested && tool != null) {
+					m.toolInput = tool.optString("input", null);
+					if (tool.has("output")) {
+						String text = tool.getString("output");
+						m.toolResult = new ToolDetails.Result(text, ToolDetails.json(text),
+								readFiles(tool.optJSONArray("attachments")),
+								tool.has("folder") ? Path.of(tool.getString("folder")) : null, null);
+					}
+				}
+				restored.add(m);
+			}
+			return restored;
 		}
 
 		/**
@@ -4707,6 +5040,23 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		long lastFrameNanos;
 		boolean draggingScrollbar;
 		final Rectangle scrollThumb = new Rectangle();
+		private volatile List<ChatViewport> logs = List.of();
+
+		private ChatViewport at(double x, double y) {
+			if (area.contains(x, y)) {
+				for (ChatViewport log : logs) if (log.area.contains(x, y)) return log;
+			}
+			return this;
+		}
+
+		/** Wheel events move the log under the pointer, passing through at its limits. */
+		void scrollAt(Point point, float pixels) {
+			ChatViewport target = at(point.x, point.y);
+			if (target != this && (pixels < 0 ? target.scrollPos <= 0 : target.scrollPos >= target.maxScrollOffset)) {
+				target = this;
+			}
+			target.scrollBy(pixels);
+		}
 
 		private int contentHeight;
 		private volatile Rectangle expandedRow;
@@ -4784,12 +5134,12 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	public boolean handleTranscriptClick(List<ChatMarkdown.Hit> hits, ChatViewport vp, Point p) {
 		for (int i = hits.size() - 1; i >= 0; i--) {
 			ChatMarkdown.Hit hit = hits.get(i);
-			if (!hit.bounds.contains(p) || (hit.owner instanceof ChatMessage && !vp.area.contains(p))) {
+			if (!hit.bounds.contains(p) || !vp.area.contains(p)) {
 				continue;
 			}
 			switch (hit.kind) {
-			case HIT_JUMP -> vp.jumpToLatest();
-			case ChatMarkdown.HIT_LINK, ChatMarkdown.HIT_COPY, ChatMarkdown.HIT_TOGGLE, HIT_TOOL, HIT_GROUP,
+			case HIT_JUMP -> ((ChatViewport) hit.owner).jumpToLatest();
+			case ChatMarkdown.HIT_LINK, ChatMarkdown.HIT_COPY, ChatMarkdown.HIT_TOGGLE, HIT_TOOL, HIT_GROUP, HIT_SUBAGENT, HIT_ACCESS, HIT_STOP_CHILD,
 					ToolDetails.TOGGLE, ToolDetails.MORE, ToolDetails.RAW, ToolDetails.MEDIA, ToolDetails.COPY_VALUE -> handleHit(hit, vp);
 			default -> {
 			}
@@ -4825,6 +5175,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		conversation.unread = view.unreadBelow;
 		conversation.draft = getInputText();
 		conversation = next;
+		view.logs = List.of();
 		messages = next.messages;
 		attachments = next.draftImages;
 		modelDropdownOpen = false;
@@ -4979,6 +5330,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return selectedModel;
 	}
 
+	public String getSubagentModel() {
+		return subagentModel.isEmpty() ? selectedModel : subagentModel;
+	}
+
 	public void setSelectedModel(String model) {
 		if (model == null || model.trim().isEmpty())
 			return;
@@ -4986,7 +5341,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (model.contains(":")) {
 			if (availableModels.contains(model)) {
 				this.selectedModel = model;
-				saveModel(model);
+				saveModel(SELECTED_MODEL_KEY, model);
 			}
 			return;
 		}
@@ -4994,7 +5349,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		for (Map.Entry<String, List<String>> e : providerModels.entrySet()) {
 			if (e.getValue().contains(model)) {
 				this.selectedModel = e.getKey() + ":" + model;
-				saveModel(this.selectedModel);
+				saveModel(SELECTED_MODEL_KEY, this.selectedModel);
 				return;
 			}
 		}
@@ -5194,7 +5549,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				providerModels.put("ollama", new ArrayList<>(names));
 				rebuildAvailableModels();
 				// A saved Ollama model only becomes available once this list loads.
-				String saved = savedModel();
+				String saved = savedModel(SELECTED_MODEL_KEY);
 				if (saved != null && !saved.equals(selectedModel) && availableModels.contains(saved)) {
 					selectedModel = saved;
 				}

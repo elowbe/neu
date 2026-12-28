@@ -720,16 +720,7 @@ public class CliChatUtil {
 
 	private static CliResult run(List<String> command, String stdin, Consumer<String> onDelta, LineParser parser,
 			File processDirectory, Map<String, String> extraEnv) throws Exception {
-		ProcessBuilder builder = cliProcessBuilder(command);
-		builder.directory(processDirectory);
-		// Force the CLI onto its logged-in session instead of an inherited key.
-		Map<String, String> environment = builder.environment();
-		environment.remove("ANTHROPIC_API_KEY");
-		environment.remove("ANTHROPIC_AUTH_TOKEN");
-		environment.remove("CLAUDE_API_KEY");
-		environment.remove("OPENAI_API_KEY");
-		environment.putAll(extraEnv);
-
+		ProcessBuilder builder = loggedInCli(command, extraEnv).directory(processDirectory);
 		Process process = builder.start();
 
 		// System prompts routinely run past the pipe buffer, so the write has to happen
@@ -929,6 +920,19 @@ public class CliChatUtil {
 			}
 		}
 		return selected;
+	}
+
+	/** Use the installed CLI's own login and executable search path for chat and account queries. */
+	public static ProcessBuilder loggedInCli(List<String> command, Map<String, String> extraEnv) {
+		ProcessBuilder builder = cliProcessBuilder(command);
+		// Force the CLI onto its logged-in session instead of an inherited key.
+		Map<String, String> environment = builder.environment();
+		environment.remove("ANTHROPIC_API_KEY");
+		environment.remove("ANTHROPIC_AUTH_TOKEN");
+		environment.remove("CLAUDE_API_KEY");
+		environment.remove("OPENAI_API_KEY");
+		environment.putAll(extraEnv);
+		return builder;
 	}
 
 	private static ProcessBuilder cliProcessBuilder(List<String> command) {

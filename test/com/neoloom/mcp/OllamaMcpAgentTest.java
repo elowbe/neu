@@ -21,6 +21,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import com.jinteractive.main.AppDirs;
+import com.loom.agent.stats.AgentStats;
 import com.loom.localmodels.LocalModelManager;
 import com.neoloom.main.AgentGuidance;
 import com.neoloom.main.NeuFiles;
@@ -129,7 +130,7 @@ public final class OllamaMcpAgentTest {
 
 	static String done(String content) {
 		return new JSONObject().put("message", new JSONObject().put("role", "assistant").put("content", content))
-				.put("done", true).put("done_reason", "stop").toString();
+				.put("done", true).put("prompt_eval_count", 20).put("eval_count", 8).put("done_reason", "stop").toString();
 	}
 
 	static class RecordingListener implements McpAgent.Listener {
@@ -235,6 +236,10 @@ public final class OllamaMcpAgentTest {
 		ollama.replies.add(Reply.stream(chunk("All <thi"), chunk("nk>secret</think> done"), done(".")));
 		RecordingListener listener = new RecordingListener();
 		String answer = run(mcp, ollama, "high", listener, new AtomicBoolean());
+		var stats = AgentStats.read(1);
+		var usage = stats.models().getFirst();
+		check(usage.input() == 40 && usage.generated() == 16 && usage.cost() == 0, "Both Ollama steps counted");
+		check(stats.tools().isEmpty() && stats.servers().isEmpty(), "Built-in get_graph excluded");
 		check(answer.equals("All  done."), "answer: '" + answer + "'");
 		check(listener.calls.size() == 1 && listener.calls.get(0).startsWith("get_graph"), "calls " + listener.calls);
 		check(!listener.text.toString().contains("secret"), "think hidden: " + listener.text);

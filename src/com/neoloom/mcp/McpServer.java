@@ -26,6 +26,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
+import com.loom.agent.stats.AgentStats;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -82,7 +83,12 @@ public final class McpServer {
 	}
 
 	public record Tool(String name, String title, String description, JSONObject inputSchema,
-			JSONObject annotations, ToolHandler handler, Predicate<CallContext> available) {
+			JSONObject annotations, ToolHandler handler, Predicate<CallContext> available, AgentStats.Source usageSource) {
+		public Tool(String name, String title, String description, JSONObject inputSchema,
+				JSONObject annotations, ToolHandler handler, Predicate<CallContext> available) {
+			this(name, title, description, inputSchema, annotations, handler, available, null);
+		}
+
 		public Tool(String name, String title, String description, JSONObject inputSchema,
 				JSONObject annotations, ToolHandler handler) {
 			this(name, title, description, inputSchema, annotations, handler, context -> true);
@@ -213,7 +219,8 @@ public final class McpServer {
 	private final String instructions;
 	private final Map<String, Tool> tools = Collections.synchronizedMap(new LinkedHashMap<>());
 	/** Each run has its own configured servers, never shared with a concurrent tab. */
-	private final Map<String, Map<String, Tool>> tokens = new ConcurrentHashMap<>();
+	private record RunTools(Map<String, Tool> entries, boolean includeGlobal) {}
+	private final Map<String, RunTools> tokens = new ConcurrentHashMap<>();
 	private final SecureRandom random = new SecureRandom();
 
 	private HttpServer http;
@@ -294,16 +301,26 @@ public final class McpServer {
 
 	/** Mints a bearer token that authorizes requests until it is revoked. */
 	public String issueToken() {
+		return issueToken(new RunTools(Map.of(), true));
+	}
+
+	/** A child starts with only its grant, including any selected global tools. */
+	String issueScopedToken(Map<String, Tool> allowed) {
+		return issueToken(new RunTools(Collections.unmodifiableMap(new LinkedHashMap<>(allowed)), false));
+	}
+
+	private String issueToken(RunTools run) {
 		byte[] bytes = new byte[32];
 		random.nextBytes(bytes);
 		String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-		tokens.put(token, Map.of());
+		tokens.put(token, run);
 		return token;
 	}
 
 	/** Publish a complete tool snapshot only if the run has not been stopped during discovery. */
 	void setRunTools(String token, Map<String, Tool> runTools) {
-		tokens.replace(token, Collections.unmodifiableMap(new LinkedHashMap<>(runTools)));
+		tokens.computeIfPresent(token, (key, current) -> current.includeGlobal()
+				? new RunTools(Collections.unmodifiableMap(new LinkedHashMap<>(runTools)), true) : current);
 	}
 
 	public void revokeToken(String token) {
@@ -535,14 +552,14 @@ public final class McpServer {
 			throws Exception {
 		switch (method) {
 		case "initialize":
-			return initialize(params);
+			return initialize(params, context);
 		case "ping":
 			if (modern) {
 				break; // Removed in 2026-07-28.
 			}
 			return new JSONObject();
 		case "server/discover":
-			return discover();
+			return discover(context);
 		case "tools/list":
 			return listTools(modern, context);
 		case "tools/call":
@@ -553,7 +570,7 @@ public final class McpServer {
 		throw new RpcException(METHOD_NOT_FOUND, "Method not found: " + method, 404, null);
 	}
 
-	private JSONObject initialize(JSONObject params) {
+	private JSONObject initialize(JSONObject params, CallContext context) {
 		String requested = params.optString("protocolVersion", "");
 		// A legacy client may only speak what it asked for; answer with that when we
 		// can, otherwise with our newest legacy revision and let the client decide.
@@ -562,22 +579,20 @@ public final class McpServer {
 		result.put("protocolVersion", negotiated);
 		result.put("capabilities", capabilities());
 		result.put("serverInfo", serverInfo());
-		if (instructions != null) {
-			result.put("instructions", instructions);
-		}
+		RunTools run = tokens.get(context.token());
+		if (instructions != null && run != null && run.includeGlobal()) result.put("instructions", instructions);
 		return result;
 	}
 
-	private JSONObject discover() {
+	private JSONObject discover(CallContext context) {
 		JSONArray supported = new JSONArray();
 		MODERN_VERSIONS.forEach(supported::put);
 		LEGACY_VERSIONS.forEach(supported::put);
 		JSONObject result = new JSONObject();
 		result.put("supportedVersions", supported);
 		result.put("capabilities", capabilities());
-		if (instructions != null) {
-			result.put("instructions", instructions);
-		}
+		RunTools run = tokens.get(context.token());
+		if (instructions != null && run != null && run.includeGlobal()) result.put("instructions", instructions);
 		result.put("ttlMs", LIST_TTL_MS);
 		result.put("cacheScope", "private");
 		return result;
@@ -595,15 +610,18 @@ public final class McpServer {
 		return info;
 	}
 
+	List<Tool> availableTools(CallContext context) {
+		RunTools run = tokens.get(context.token());
+		if (run == null) return List.of();
+		List<Tool> visible = run.includeGlobal() ? tools() : new ArrayList<>();
+		visible.addAll(run.entries().values());
+		visible.removeIf(tool -> !tool.available().test(context));
+		return visible;
+	}
+
 	private JSONObject listTools(boolean modern, CallContext context) {
 		JSONArray list = new JSONArray();
-		List<Tool> visible = tools();
-		visible.addAll(tokens.getOrDefault(context.token(), Map.of()).values());
-		for (Tool tool : visible) {
-			if (tool.available().test(context)) {
-				list.put(tool.toJSON());
-			}
-		}
+		for (Tool tool : availableTools(context)) list.put(tool.toJSON());
 		JSONObject result = new JSONObject().put("tools", list);
 		if (modern) {
 			result.put("ttlMs", LIST_TTL_MS);
@@ -617,8 +635,9 @@ public final class McpServer {
 		if (toolName == null || toolName.isBlank()) {
 			throw new RpcException(INVALID_PARAMS, "tools/call requires a tool name", 200, null);
 		}
-		Tool tool = tools.get(toolName);
-		if (tool == null) tool = tokens.getOrDefault(context.token(), Map.of()).get(toolName);
+		RunTools run = tokens.get(context.token());
+		Tool tool = run != null && run.includeGlobal() ? tools.get(toolName) : null;
+		if (tool == null && run != null) tool = run.entries().get(toolName);
 		if (tool == null || !tool.available().test(context)) {
 			throw new RpcException(INVALID_PARAMS, "Unknown tool: " + toolName, 200, null);
 		}
@@ -632,19 +651,22 @@ public final class McpServer {
 			throw new RpcException(INVALID_PARAMS, "tools/call arguments must be an object", 200, null);
 		}
 
-		// Bad arguments are reported as a tool error, not a protocol error, so the
-		// model sees what it got wrong and can try again.
-		String validation = validateArguments(tool.inputSchema(), arguments);
-		if (validation != null) {
-			return ToolResult.error("Invalid arguments for " + toolName + ": " + validation).toJSON();
-		}
+		long started = System.nanoTime();
+		ToolResult result;
 		try {
-			ToolResult result = tool.handler().call(arguments, context);
-			return (result == null ? ToolResult.ok("") : result).toJSON();
+			// Return bad arguments as a tool error so the model can try again.
+			String validation = validateArguments(tool.inputSchema(), arguments);
+			result = validation == null ? tool.handler().call(arguments, context)
+					: ToolResult.error("Invalid arguments for " + toolName + ": " + validation);
+			if (result == null) result = ToolResult.ok("");
 		} catch (Exception e) {
 			String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-			return ToolResult.error(toolName + " failed: " + message).toJSON();
+			result = ToolResult.error(toolName + " failed: " + message);
 		}
+		if (tool.usageSource() != null) {
+			AgentStats.call(tool.usageSource(), result.isError, (System.nanoTime() - started) / 1_000_000);
+		}
+		return result.toJSON();
 	}
 
 	/**

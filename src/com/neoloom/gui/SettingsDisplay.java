@@ -375,6 +375,7 @@ public class SettingsDisplay extends Display implements KeyListener {
         registerPage(new SecurityPage());
         registerPage(new ToolsPage());
         registerPage(new AgentPage());
+        if (!tutorialPreview) registerPage(new AgentStatisticsPage(readSettingsJson()));
         registerPage(new ClaudeCodePage());
         registerPage(new AgentToolsPage());
         registerPage(new McpServersPage(tutorialPreview ? new JSONObject() : readSettingsJson()));
@@ -815,6 +816,7 @@ public class SettingsDisplay extends Display implements KeyListener {
         case "application.security" -> FontAwesome.SHIELD;
         case "application.tools" -> FontAwesome.WRENCH;
         case "ai.agent" -> FontAwesome.MAGIC;
+        case "ai.statistics" -> FontAwesome.BAR_CHART;
         case "ai.claude" -> FontAwesome.TERMINAL;
         case "ai.agent-tools" -> FontAwesome.PLUG;
         case "ai.mcp-servers" -> FontAwesome.EXCHANGE;

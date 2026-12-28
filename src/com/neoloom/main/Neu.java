@@ -1295,6 +1295,9 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		AIChatDisplay.Conversation chat = tab.chat;
 		String model = aiChatDisplay.getSelectedModel();
 		String effort = AIChatDisplay.normalizeReasoningEffort(model, reasoningEffort);
+		String childModel = aiChatDisplay.getSubagentModel();
+		var subagent = new NeuMcpAgentService.SubagentModel(childModel, AIChatDisplay.reasoningEffortForModel(
+				childModel, aiChatDisplay.getReasoningEffort(AIChatDisplay.effortGroup(childModel))));
 		// Exported before the new message is added, so the history excludes it.
 		JSONArray history = chat.exportMessages();
 		chat.addMessage(AIChatDisplay.ChatMessage.MessageRole.USER, message, images);
@@ -1338,7 +1341,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 				// @project mentions reach the agent with their paths; the chat shows them as badges.
 				// Attachments (snips and dropped files) go along as paths the agent opens with its file tools.
 				String answer = tab.mcp.run(model, effort, claudeConfigDir, history,
-						aiChatDisplay.expandFileMentions(message), imagePaths, listener);
+						aiChatDisplay.expandFileMentions(message), imagePaths, listener, subagent);
 				listener.finish(answer);
 			} catch (McpAgent.StoppedException e) {
 				listener.abort(MessageState.CANCELLED);

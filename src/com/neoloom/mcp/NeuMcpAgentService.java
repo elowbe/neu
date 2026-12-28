@@ -9,7 +9,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 import org.json.JSONArray;
@@ -20,6 +26,7 @@ import com.neoloom.main.AgentGuidance;
 import com.neoloom.main.MagicHand;
 import com.neoloom.main.NeuGraph;
 import com.neoloom.main.Submodules;
+import com.neoloom.mcp.McpServer.ToolResult;
 import com.neoloom.project.NeuProject;
 
 /**
@@ -47,13 +54,17 @@ public final class NeuMcpAgentService {
 
 	private final MagicHandHost hands;
 	private final Supplier<String> ollamaUrl;
+	private final Map<String, Subagents> subagents = new ConcurrentHashMap<>();
+	// Model test jobs may survive a normal turn end. Only explicit cancellation stops them.
 	private final Set<String> cancelledTokens = ConcurrentHashMap.newKeySet();
+	private final Set<String> fullVideoTokens = ConcurrentHashMap.newKeySet();
 	private final Map<String, Session> sessionsByToken = new ConcurrentHashMap<>();
 	private final Map<String, AgentTodos> todosByToken = new ConcurrentHashMap<>();
 	private final Map<String, McpConnections> connections = new ConcurrentHashMap<>();
 	private McpServer server;
 	/** What the user's tools produced, per conversation, for chaining and saving. */
 	private ToolOutputs toolOutputs;
+	private NeuMcpTools.GraphHost graphs;
 
 	public NeuMcpAgentService(MagicHandHost hands, Supplier<String> ollamaUrl) {
 		this.hands = hands;
@@ -70,12 +81,25 @@ public final class NeuMcpAgentService {
 		if (server == null) {
 			McpServer created = new McpServer("neu", "Neu", SERVER_VERSION, SERVER_INSTRUCTIONS);
 			created.addTool(AgentTodos.tool(todosByToken::get));
+			registerDelegation(created);
 			toolOutputs = new ToolOutputs(sessionsByToken::get, this::graphFolder);
-			NeuMcpTools.GraphHost graphs = new NeuMcpTools.GraphHost() {
+			graphs = new NeuMcpTools.GraphHost() {
 				@Override
 				public NeuGraph graph(String token) {
 					Session session = token == null ? null : sessionsByToken.get(token);
 					return session == null ? null : session.graph;
+				}
+
+				@Override
+				public McpServer.ToolHandler editing(McpServer.ToolHandler handler) {
+					return (args, context) -> {
+						Session session = sessionsByToken.get(context.token());
+						if (session == null) return ToolResult.error("This run ended.");
+						synchronized (session.editLock) {
+							if (ended(context.token())) return ToolResult.error("This run ended.");
+							return handler.call(args, context);
+						}
+					};
 				}
 
 				@Override
@@ -93,15 +117,11 @@ public final class NeuMcpAgentService {
 					hands.closeMagicHand(hand);
 				}
 			};
-			new NeuMcpTools(graphs, cancelledTokens::contains).registerAll(created);
-			new SubmoduleMcpTools(graphs, cancelledTokens::contains).registerAll(created);
+			new NeuMcpTools(graphs, this::ended).registerAll(created);
+			new SubmoduleMcpTools(graphs, this::ended).registerAll(created);
 			new ModelModuleMcpTools(graphs, cancelledTokens::contains).registerAll(created);
-			new UiMcpTools(graphs::graph, token -> !sessionsByToken.containsKey(token)
-					|| cancelledTokens.contains(token)).registerAll(created);
-			ResourceMcpTools files = new ResourceMcpTools(this::graphFolder, token -> {
-				Session session = sessionsByToken.get(token);
-				return session != null && session.fullVideo;
-			});
+			new UiMcpTools(graphs::graph, this::ended).registerAll(created);
+			ResourceMcpTools files = new ResourceMcpTools(this::graphFolder, fullVideoTokens::contains);
 			files.registerAll(created);
 			files.registerProjectWriter(created, this::projectResources, graphs::graph);
 			toolOutputs.registerAll(created);
@@ -126,7 +146,7 @@ public final class NeuMcpAgentService {
 				continue;
 			}
 			try {
-				tools.put(name, CustomAgentTools.toMcpTool(tool, name, cancelledTokens::contains, toolOutputs));
+				tools.put(name, CustomAgentTools.toMcpTool(tool, name, this::ended, toolOutputs));
 				published.add(new CustomAgentTool(tool.id(), name, tool.path(), tool.description(), true));
 			} catch (Exception error) {
 				System.err.println("Could not publish agent tool " + tool.name() + " (" + tool.path() + "): "
@@ -161,7 +181,7 @@ public final class NeuMcpAgentService {
 	private Path projectResources(String token) {
 		Session session = sessionsByToken.get(token);
 		Path bound = session == null ? null : session.runResources;
-		if (bound == null || cancelledTokens.contains(token)) {
+		if (bound == null || ended(token)) {
 			return null;
 		}
 		NeuProject project = Submodules.projectOf(session.graph);
@@ -179,29 +199,203 @@ public final class NeuMcpAgentService {
 	}
 
 	public synchronized void shutdown() {
-		for (Session session : List.copyOf(sessionsByToken.values())) session.stop();
+		for (Session session : Set.copyOf(sessionsByToken.values())) session.stop();
 		if (server != null) {
 			server.stop();
 			server = null;
 		}
 	}
 
-	private synchronized String issueToken(Session session, AgentTodos todos, McpConnections servers) {
-		String token = server.issueToken();
+	private boolean ended(String token) {
+		return !sessionsByToken.containsKey(token);
+	}
+
+	private synchronized String issueToken(Session session, boolean fullVideo, AgentTodos todos,
+			McpConnections servers, SubagentAccess access) {
+		String token = access == null ? server.issueToken() : server.issueScopedToken(access.tools());
 		sessionsByToken.put(token, session);
-		connections.put(token, servers);
+		if (fullVideo) fullVideoTokens.add(token);
+		if (servers != null) connections.put(token, servers);
 		if (todos != null) todosByToken.put(token, todos);
 		return token;
 	}
 
 	private synchronized void revokeToken(String token) {
+		sessionsByToken.remove(token);
+		if (server != null) server.revokeToken(token);
+		fullVideoTokens.remove(token);
+		todosByToken.remove(token);
+		Subagents team = subagents.remove(token);
+		if (team != null) team.stop();
 		McpConnections servers = connections.remove(token);
 		if (servers != null) servers.close();
-		todosByToken.remove(token);
-		sessionsByToken.remove(token);
-		if (server != null) {
-			server.revokeToken(token);
+	}
+
+	/** User selection captured when the message is sent, independent of the parent picker. */
+	public record SubagentModel(String model, String reasoningEffort) {}
+
+	private record Child(McpAgent agent, FutureTask<String> worker, CompletableFuture<String> answer) {}
+
+	/** One turn's jobs. Token issuance and cancellation share the service lock with revokeToken. */
+	private final class Subagents {
+		private final String parent;
+		private final SubagentModel choice;
+		private final String configDir;
+		private final McpConnections servers;
+		private final List<CustomAgentTool> custom;
+		private final String userInstructions;
+		private final McpAgent.Listener listener;
+		private final Map<Integer, Child> jobs = new ConcurrentHashMap<>();
+
+		Subagents(String parent, SubagentModel choice, String configDir, McpConnections servers,
+				List<CustomAgentTool> custom, McpAgent.Listener listener) {
+			this.listener = listener;
+			this.parent = parent;
+			this.choice = choice;
+			this.configDir = configDir;
+			this.servers = servers;
+			this.custom = custom;
+			this.userInstructions = AgentGuidance.withCustomInstructions("");
 		}
+
+		private SubagentAccess catalog(McpServer running, McpServer.CallContext context) {
+			// Availability can change during a turn (for example, Blender may have just opened).
+			return SubagentAccess.catalog(running.availableTools(context), servers);
+		}
+
+		private String instructions(SubagentAccess catalog, SubagentAccess access, boolean project) {
+			Set<String> complete = new HashSet<>();
+			access.byServer().forEach((name, tools) -> {
+				if (tools.equals(catalog.byServer().get(name))) complete.add(name);
+			});
+			String base = complete.contains("neu") ? systemPrompt(project)
+					: "You are a task-specific assistant in Neu, a visual node-graph editor.";
+			return base + servers.guidanceFor(complete)
+					+ "\n\nYou are a subagent. Complete only the assigned task. Report results, changes and limitations "
+					+ "to the parent agent. Use only tools actually exposed to you. Never work around a missing permission. "
+					+ (access.tools().isEmpty() ? "You have no tools. Answer from the supplied context." :
+							"If a required tool is missing, report it to the parent.")
+					+ customToolsPrompt(custom.stream().filter(t -> access.tools().containsKey(t.name())).toList())
+					+ userInstructions;
+		}
+
+		ToolResult spawn(JSONObject args, SubagentAccess catalog) {
+			String task = args.getString("task");
+			if (task.isBlank()) return ToolResult.error("Provide a self-contained task.");
+			SubagentAccess access = catalog.select(args);
+			boolean scoped = args.has("allow_servers") || args.has("deny_servers")
+					|| args.has("allow_tools") || args.has("deny_tools");
+			synchronized (NeuMcpAgentService.this) {
+				Session session = sessionsByToken.get(parent);
+				if (session == null) return ToolResult.error("This run ended.");
+				if (jobs.values().stream().filter(job -> !job.answer().isDone()).count() >= 4)
+					return ToolResult.error("Four subagents are running. Wait for one before starting another.");
+				McpAgent agent = agentFor(choice.model());
+				int id = jobs.size() + 1;
+				var log = listener == null ? null
+						: listener.onSubagent(id, choice.model(), task, access.byServer(), () -> stop(id));
+				String token = issueToken(session, !scoped && usesCodexVideo(choice.model()), null, null, access);
+				String endpoint = server.endpoint();
+				// FutureTask releases get() callers before done(). Publish the answer only after
+				// the transcript has closed, so an immediate parent reply saves the final state.
+				CompletableFuture<String> answer = new CompletableFuture<>();
+				FutureTask<String> worker = new FutureTask<>(() -> {
+					String context = access.byServer().containsKey("neu") ? ProjectAgentContext.describe(session.graph) : "";
+					var request = new McpAgent.Request(choice.model(), choice.reasoningEffort(),
+							instructions(catalog, access, session.runResources != null), context + buildPrompt(null, task),
+							endpoint, token, () -> ended(token), configDir, List.of(), List.of(), scoped);
+					return agent.run(request, log == null ? QUIET : log);
+				}) {
+					@Override protected void done() {
+						revokeToken(token);
+						String value = state() == State.SUCCESS ? resultNow() : null;
+						Throwable failure = switch (state()) {
+						case CANCELLED -> new McpAgent.StoppedException();
+						case FAILED -> exceptionNow();
+						default -> null;
+						};
+						try {
+							if (log != null) log.onEnd(value, failure);
+						} finally {
+							if (isCancelled()) answer.cancel(false);
+							else if (failure != null) answer.completeExceptionally(failure);
+							else answer.complete(value);
+						}
+					}
+				};
+				jobs.put(id, new Child(agent, worker, answer));
+				Thread.ofVirtual().name("Neu-subagent-" + id).start(worker);
+				return ToolResult.ok("Started subagent " + id + " with " + choice.model() + " and "
+						+ access.tools().size() + " tools. Call wait_subagent with id=" + id + ".",
+						new JSONObject().put("id", id).put("model", choice.model()).put("tool_count", access.tools().size()));
+			}
+		}
+
+		ToolResult await(int id, int seconds) throws InterruptedException {
+			Child job = jobs.get(id);
+			if (job == null) return ToolResult.error("Unknown subagent id " + id + " for this turn.");
+			try {
+				String answer = job.answer().get(Math.clamp(seconds, 0, 60), TimeUnit.SECONDS);
+				if (answer == null || answer.isBlank()) return ToolResult.error("Subagent " + id + " returned no answer.");
+				return ToolResult.ok("Subagent " + id + " completed:\n" + answer);
+			} catch (TimeoutException pending) {
+				return ToolResult.ok("Subagent " + id + " is still running. Call wait_subagent again.");
+			} catch (CancellationException stopped) {
+				return ToolResult.error("Subagent " + id + " stopped.");
+			} catch (ExecutionException error) {
+				Throwable cause = error.getCause();
+				String message = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+				return ToolResult.error("Subagent " + id + " failed: " + message);
+			}
+		}
+
+		void stop() {
+			jobs.keySet().forEach(this::stop);
+		}
+
+		void stop(int id) {
+			synchronized (NeuMcpAgentService.this) {
+				Child job = jobs.get(id);
+				if (job != null && job.worker().cancel(true)) job.agent().cancel();
+			}
+		}
+	}
+
+	// The parent receives the child's answer via wait_subagent. Keep child streams out of its chat.
+	private static final McpAgent.Listener QUIET = new McpAgent.Listener() {
+		public void onText(String delta) {}
+		public void onToolCall(String tool, String arguments) {}
+		public void onToolResult(String tool, boolean error, String result) {}
+	};
+
+	private void registerDelegation(McpServer server) {
+		server.addTool(new McpServer.Tool("list_subagent_tools", "List delegable tools",
+				"Return exact tool names by server, including Neu and custom graph tools under neu.",
+				NeuMcpTools.schema(new JSONObject()), NeuMcpTools.readOnly(), (args, context) -> {
+					Subagents team = subagents.get(context.token());
+					if (team == null) return ToolResult.error("This run ended.");
+					JSONObject catalog = new JSONObject(team.catalog(server, context).byServer());
+					return ToolResult.ok(catalog.toString(), catalog);
+				}, context -> subagents.containsKey(context.token())));
+		server.addTool(new McpServer.Tool("spawn_subagent", "Start subagent",
+				"Start an independent task in this tab with the user's chosen subagent model. "
+						+ "Set access at launch using list_subagent_tools names. Omitted lists inherit enabled tools. "
+						+ "Both allowlists must match and denies win. Returns an id immediately. Up to four can run.",
+				SubagentAccess.schema(),
+				null, (args, context) -> {
+					Subagents team = subagents.get(context.token());
+					return team == null ? ToolResult.error("This run ended.") : team.spawn(args, team.catalog(server, context));
+				}, context -> subagents.containsKey(context.token())));
+		server.addTool(new McpServer.Tool("wait_subagent", "Wait for subagent",
+				"Return a subagent's answer, failure or running status. Wait again if still running.",
+				NeuMcpTools.schema(new JSONObject()
+						.put("id", NeuMcpTools.prop("integer", "Id returned by spawn_subagent."))
+						.put("wait_seconds", NeuMcpTools.prop("integer", "0 to poll, up to 60 seconds (default 30).")), "id"),
+				null, (args, context) -> {
+					Subagents team = subagents.get(context.token());
+					return team == null ? ToolResult.error("This run ended.")
+							: team.await(args.getInt("id"), args.optInt("wait_seconds", 30));
+				}, context -> subagents.containsKey(context.token())));
 	}
 
 	/**
@@ -210,12 +404,12 @@ public final class NeuMcpAgentService {
 	 */
 	public final class Session {
 		private final NeuGraph graph;
+		private final Object editLock = new Object();
 		private final AgentSession agentSession = new AgentSession();
 		private volatile McpAgent currentAgent;
 		private volatile String currentToken;
 		// A save-as or project switch must never redirect a running agent's writes.
 		private volatile Path runResources;
-		private volatile boolean fullVideo;
 		private volatile boolean stopRequested;
 
 		private Session(NeuGraph graph) {
@@ -287,7 +481,13 @@ public final class NeuMcpAgentService {
 		/** As above, with images (window snips) the user attached to {@code message}. */
 		public String run(String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
 				String message, List<Path> images, McpAgent.Listener listener) throws Exception {
-			return run(agentFor(model), model, reasoningEffort, claudeConfigDir, chatlog, message, images, listener);
+			return run(model, reasoningEffort, claudeConfigDir, chatlog, message, images, listener,
+					new SubagentModel(model, reasoningEffort));
+		}
+
+		public String run(String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
+				String message, List<Path> images, McpAgent.Listener listener, SubagentModel choice) throws Exception {
+			return run(agentFor(model), model, reasoningEffort, claudeConfigDir, chatlog, message, images, listener, choice);
 		}
 
 		String run(McpAgent agent, String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
@@ -297,7 +497,14 @@ public final class NeuMcpAgentService {
 
 		String run(McpAgent agent, String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
 				String message, List<Path> images, McpAgent.Listener listener) throws Exception {
+			return run(agent, model, reasoningEffort, claudeConfigDir, chatlog, message, images, listener,
+					new SubagentModel(model, reasoningEffort));
+		}
+
+		String run(McpAgent agent, String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
+				String message, List<Path> images, McpAgent.Listener listener, SubagentModel choice) throws Exception {
 			String endpoint = ensureStarted();
+			boolean fullVideo = usesCodexVideo(model);
 			AgentTodos todos = listener == null ? null : listener.todos();
 			synchronized (this) {
 				if (currentToken != null) {
@@ -306,8 +513,7 @@ public final class NeuMcpAgentService {
 				stopRequested = false;
 				NeuProject project = graph == null ? null : Submodules.projectOf(graph);
 				runResources = project == null ? null : project.resDir().toPath();
-				fullVideo = usesCodexVideo(model);
-				currentToken = issueToken(this, todos, new McpConnections());
+				currentToken = issueToken(this, fullVideo, todos, new McpConnections(toolOutputs, graphs), null);
 			}
 			String token = currentToken;
 			try {
@@ -330,13 +536,26 @@ public final class NeuMcpAgentService {
 					}
 					if (stopRequested) throw new McpAgent.StoppedException();
 					List<CustomAgentTool> customTools = customTools(tools, taken);
-					running.setRunTools(token, tools);
+					String instructions = systemPrompt(runResources != null) + serverPrompt;
+					String userGuidance = AgentGuidance.withCustomInstructions(customToolsPrompt(customTools));
+					synchronized (NeuMcpAgentService.this) {
+						if (ended(token)) throw new McpAgent.StoppedException();
+						running.setRunTools(token, tools);
+						subagents.put(token, new Subagents(token, choice, boundConfigDir, servers, customTools, listener));
+					}
 					if (graph != null) graph.activeReviewer = ModelCodeReviewer.forModel(model, boundConfigDir);
 					McpAgent.Request request = new McpAgent.Request(model, reasoningEffort,
-							AgentGuidance.withCustomInstructions(
-									systemPrompt(runResources != null) + serverPrompt
-											+ (todos == null ? "" : AgentTodos.INSTRUCTIONS)
-											+ customToolsPrompt(customTools)),
+							instructions + (todos == null ? "" : AgentTodos.INSTRUCTIONS)
+									+ "\n\nUse Neu's spawn_subagent for requested delegation or independent subtasks. "
+									+ "Subagents use " + choice.model() + " and do not see the chat. Include all needed context. "
+									+ "Give each child only the access it needs. Call list_subagent_tools for exact names. "
+									+ "Use allow_servers or deny_servers (neu includes graph, file, web and custom tools, "
+									+ "comfyui and blender are separate), and allow_tools or deny_tools for individual names. "
+									+ "All restrictions apply together. Omit filters for full enabled access. "
+									+ "For a graph inspection use allow_tools=[\"get_graph\"]. For text only use allow_tools=[]. "
+									+ "Avoid overlapping edits. "
+									+ "Collect every answer with wait_subagent before replying. Unfinished jobs stop when you finish."
+									+ userGuidance,
 							ProjectAgentContext.describe(graph) + buildPrompt(chatlog, message, images, fullVideo),
 							endpoint, token, () -> stopRequested, boundConfigDir,
 							// Backends that take pictures directly get only the images; every file is in the prompt.

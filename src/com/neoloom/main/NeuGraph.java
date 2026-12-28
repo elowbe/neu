@@ -14,6 +14,7 @@ import com.jinteractive.math.Vector2D;
 import com.loom.graph.Attribute;
 import com.loom.graph.Graph;
 import com.loom.graph.Node;
+import com.loom.graph.nodes.AutoComfyUIWorkflowNode;
 import com.loom.modelmodules.ModelTrust;
 import com.neoloom.mcp.ModelCodeReviewer;
 
@@ -230,6 +231,24 @@ public class NeuGraph extends NodeGraph {
 
 		setNodeQuickInputs();
 
+	}
+
+	/** Commit an already constructed workflow as one undoable edit, after any server lookups. */
+	public synchronized void addWorkflowNode(AutoComfyUIWorkflowNode node) {
+		if (isDestroyed() || graph == null || readOnly || executionInFlight())
+			throw new IllegalStateException("Open an editable graph and stop any running graph before adding a workflow.");
+		if (node.getGraph() == graph || graph.findNode(node.getID()) != null)
+			throw new IllegalArgumentException("The workflow node is already in this graph.");
+		createHistoricRecord(true);
+		node.transfer(graph);
+		graph.addNode(node);
+		try {
+			if (getPanel() != null && displaysMatchGraph()) createDisplay(getPanel(), node);
+			changed = true;
+		} catch (RuntimeException failure) {
+			destroyNode(node);
+			throw failure;
+		}
 	}
 
 	/** Builds the editor card for a Loom node at its saved position with its saved quick values. */

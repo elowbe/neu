@@ -72,7 +72,8 @@ final class CustomAgentTools {
 		JSONObject annotations = new JSONObject().put("readOnlyHint", false)
 				.put("destructiveHint", false).put("idempotentHint", false).put("openWorldHint", true);
 		return new Tool(toolName, tool.name(), description(tool, file, module), NeuMcpTools.schema(properties),
-				annotations, (args, context) -> run(tool, toolName, file, arguments, args, context, cancelled, outputs));
+				annotations, (args, context) -> run(tool, toolName, file, arguments, args, context, cancelled, outputs),
+				context -> true, tool.usageSource());
 	}
 
 	private static String description(CustomAgentTool tool, File file, ModuleCatalog.Module module) {

@@ -55,6 +55,11 @@ public final class NeuMcpTools {
 		 */
 		NeuGraph graph(String token);
 
+		/** The editor serializes changes to a shared graph across agent runs. */
+		default McpServer.ToolHandler editing(McpServer.ToolHandler handler) {
+			return handler;
+		}
+
 		/** Keep the original when a terminal's text or sampled frames cannot represent its value. */
 		default String retainOutput(CallContext context, String label, Object value) {
 			return null;
@@ -102,7 +107,7 @@ public final class NeuMcpTools {
 	}
 
 	/** Refuses edits to a standard-library graph: lib/ is managed by the Standard Library section. */
-	private static void ensureEditable(NeuGraph graph) {
+	static void ensureEditable(NeuGraph graph) {
 		NeuProject project = graph.file == null ? null : Submodules.projectOf(graph);
 		if (project != null && project.isInLib(graph.file)) {
 			throw new IllegalStateException("The open graph, " + project.relativize(graph.file) + ", is a "
@@ -182,7 +187,7 @@ public final class NeuMcpTools {
 				schema(new JSONObject().put("script", prop("string", "MagicHand commands, one per line.")), "script"),
 				new JSONObject().put("readOnlyHint", false).put("destructiveHint", true).put("idempotentHint", false)
 						.put("openWorldHint", false),
-				acting(this::runMagicHand)));
+				host.editing(acting(this::runMagicHand))));
 
 		server.addTool(new Tool("run_graph", "Run graph",
 				"Executes the whole graph, waits for it to finish, and reports how it went: status, duration, any "
@@ -255,7 +260,7 @@ public final class NeuMcpTools {
 				schema(new JSONObject()),
 				new JSONObject().put("readOnlyHint", false).put("destructiveHint", true).put("idempotentHint", false)
 						.put("openWorldHint", false),
-				this::undo));
+				host.editing(this::undo)));
 	}
 
 	// ------------------------------------------------------------------

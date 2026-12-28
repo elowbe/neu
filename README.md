@@ -32,15 +32,48 @@ java -jar target/neu.jar
 
 For a larger program, choose **Project → New Project**. Neu creates `project.json`, an entry graph at `src/main.neu`, `lib/` for modules, `res/` for resources and `bin/` for builds. **Project → Run Project** runs the entry graph. **Project → Build Project** creates an application. Test exported graphs with the tools and native libraries their nodes use.
 
+## Subagents
+
+Use **Subagents** in the Agent header to choose a model for delegated tasks. **Same as parent** follows the main picker. You can also pin any model from the same list, including Ollama and local models. Neu remembers the choice for future messages. The subagent uses its model group’s thinking setting and the chat’s Claude profile when applicable.
+
+Ask the agent to delegate, for example, “Have two subagents inspect the input graph and the rendering module separately, then summarize their findings.” The agent can start up to four subagents at once with `spawn_subagent` and collect their replies with `wait_subagent`. Each sees its assignment, project context, shared graph and enabled tools. The parent’s chat history stays with the parent. Subagents cannot delegate again.
+
+The parent can limit each subagent at launch. Ask for a scope in plain language, such as “Have one subagent inspect the graph using only get_graph and another look up ComfyUI node schemas without running a workflow.” Click **Access** on a subagent card to see its granted tools grouped by server, including tools it has never called. **Back to log** restores your reading position. Saved chats keep the original grant.
+
+The parent can call `list_subagent_tools` to look up server names and exact tool aliases. The `neu` group includes the editor, file and web tools and custom .neu graph tools. ComfyUI, Blender and configured MCP servers are separate groups. On `spawn_subagent`, use `allow_servers` and `allow_tools` to narrow access, and `deny_servers` and `deny_tools` to exclude specific entries. Both allowlists must match when supplied. Exclusions always win. Omitting all filters inherits enabled tools. An empty allowlist grants no tools. Unknown names fail the request.
+
+These permissions control MCP calls. An allowed tool can still perform its normal operations, including running code or changing the shared graph. Grant only the tools the task needs.
+
+Each subagent gets a collapsed card in the chat showing its assignment, model, status and elapsed time. Expand it to follow messages, inspect tool inputs and outputs, and open attachments. Long logs scroll independently and use up to half the visible chat height, capped at 360 pixels. The timer stops when the task ends. **Stop** on a card cancels only that subagent. Stopping or finishing the parent turn cancels all unfinished subagents. Saved chats retain the child transcripts and durations. As in the main chat, thinking is visible during the session when the provider shares it and is omitted from saved history.
+
+## Agent statistics
+
+Open **Settings → Artificial Intelligence → Statistics**. **Usage** shows today, the last 7 or 30 calendar days, or all recorded activity. It counts the agent, subagents and graph chats running in Neu. Model rows show generated tokens, total input, cache reads and writes, and estimated cost. **MCP servers** shows calls to the built-in ComfyUI and Blender servers alongside the HTTP and stdio servers you added. **Agent tools (.neu)** counts runs of the graphs you added in **Agent Tools**. Each table shows calls, failures, success rates and average duration. Both totals exclude Neu’s internal server, CLI tools and connection tests.
+
+Neu stores daily counters and the latest quota readings in `agent-stats.sqlite` in its data folder. Collection starts with new activity. Interrupted requests can lack final token counts. The database contains model, tool and server names, tool IDs and graph filenames, counters, costs, profile identifiers and quota metadata. It excludes prompts, replies, tool arguments, results and login credentials. Statistics stay on this computer. To clear the data, quit Neu and remove that database.
+
+Estimates use the standard base token prices published by [OpenAI](https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true) and [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing), checked December 28, 2026. Neu accounts for cached tokens, assumes short cache writes when duration is unknown and saves the estimate at collection time. A turn can span several requests, so Neu uses base rates without long-context, speed, plan or tool charges. Local and Ollama inference are treated as zero API cost. Unknown prices appear as **Unpriced** and are excluded from the total.
+
+**Limits** shows the last account readings available on this device, including their age and reset countdowns. Claude Code reports windows during agent turns. Profiles use the labels in **Settings → Artificial Intelligence → Claude Code**. Codex can omit limits in ephemeral runs, so this view also checks the ends of recent local Codex session files under `CODEX_HOME/sessions` (normally `~/.codex/sessions`) for quota events. It imports no outside token or tool counts. **Refresh** rereads local data without contacting providers. Percentages can lag account activity. Averages include only current readings with known percentages. Expired or unavailable readings stay unknown until the provider reports another value.
+
 ## MCP servers for the AI agent
 
 Open **Settings → Artificial Intelligence → MCP Servers**. Select **+ Stdio** for a local program or **+ HTTP** for a Streamable HTTP endpoint. Choose a unique name such as `docs`, enter the connection details, then click **Test connection** and **Save**. The test starts the program or contacts the endpoint and reports how many tools it found. Only add trusted servers. Local programs run with your permissions and the agent can call enabled tools without asking first.
 
 - **Stdio** takes an executable and a JSON array of arguments. For a server launched with `python3 "/path to/server.py"`, enter `python3` as the command and `["/path to/server.py"]` as the arguments. You can also set a working directory and an environment object such as `{"API_KEY":"${DOCS_KEY}"}`.
 - **HTTP** takes a URL such as `http://127.0.0.1:8000/mcp` and optional headers such as `{"Authorization":"Bearer ${DOCS_KEY}"}`. Use HTTPS for remote credentials.
+- **ComfyUI** is built in and enabled by default. Set the server URL under **Artificial Intelligence → ComfyUI** (default `http://localhost:8188`). The agent can browse models with `comfyui_models` and inspect installed nodes with `comfyui_nodes`. The adapter connects on demand. Disabling it hides its tools. If you already have a server named `comfyui`, Neu keeps that configuration.
 - **Blender** is built in and enabled by default. Open Blender 5.1 or later and start Blender Lab’s MCP add-on. Blank host and port fields use `BLENDER_MCP_HOST` and `BLENDER_MCP_PORT`, defaulting to `127.0.0.1:9876`. Renders and exports need Blender on the same computer. Uncheck **Enabled** to stop Neu probing Blender and hide its tools.
 
 Neu stores profiles in the app data folder’s `settings.json` under `mcp_servers`. Literal values are plain text. Use `${VARIABLE}` in headers and environment values to reference **Settings → Environment Variables** or the system environment. Changes apply to the next message in any tab. Each message gets its own connections, which close when the run ends or stops. Claude Code, Codex, Ollama and the local model see tools through Neu, with names such as `docs__search`. Blender keeps its existing `blender_*` names. Unavailable servers do not block the remaining tools.
+
+### Build a ComfyUI workflow in Neu
+
+Try “Build a text-to-image workflow using an installed checkpoint, add it as an Auto ComfyUI node, and wire the prompt to a Text node. Leave it ready to run.”
+
+The agent uses `comfyui_create_workflow` to check the structure of an API prompt or exported ComfyUI workflow and keep the JSON in the current chat. It passes the resulting `workflow_ref` to `comfyui_add_node`, which embeds a copy in the graph and returns the new node ID and terminal names. Save the graph to keep the workflow. You can edit its inputs, connect other nodes, or undo the insertion.
+
+Creating and adding a workflow do not submit a generation job. To test the workflow separately, the agent can call `comfyui_run` with the same reference. Both `comfyui_run` and `comfyui_add_node` also accept inline workflow JSON. Use `save_tool_output` with the workflow reference to export the JSON. Running the workflow requires ComfyUI and the models and nodes it uses.
 
 ## Model modules
 

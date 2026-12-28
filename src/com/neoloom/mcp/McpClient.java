@@ -99,6 +99,7 @@ public final class McpClient implements AutoCloseable {
 			yield new McpClient(new HttpTransport(h.url(), headers), true);
 		}
 		case McpServerConfig.Stdio s -> new McpClient(new McpStdioTransport(s), true);
+		case McpServerConfig.ComfyUI c -> throw new IllegalArgumentException("ComfyUI uses its own API adapter.");
 		case McpServerConfig.Blender b -> throw new IllegalArgumentException("Blender uses its own socket adapter.");
 		};
 	}

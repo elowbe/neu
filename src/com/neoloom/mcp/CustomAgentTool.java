@@ -14,6 +14,7 @@ import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.loom.agent.stats.AgentStats;
 import com.neoloom.main.NeuFiles;
 
 /**
@@ -36,6 +37,10 @@ public record CustomAgentTool(String id, String name, String path, String descri
 		path = path == null ? "" : path.trim();
 		name = name == null || name.isBlank() ? suggestName(path) : name.trim();
 		description = description == null ? "" : description.trim();
+	}
+
+	public AgentStats.Source usageSource() {
+		return AgentStats.Source.tool(id, name, file().getName());
 	}
 
 	public File file() {
@@ -92,8 +97,14 @@ public record CustomAgentTool(String id, String name, String path, String descri
 			if (entry == null || entry.optString("path", "").isBlank()) {
 				continue;
 			}
-			tools.add(new CustomAgentTool(entry.optString("id", null), entry.optString("name", null),
-					entry.optString("path"), entry.optString("description", ""), entry.optBoolean("enabled", true)));
+			String id = entry.optString("id");
+			if (id.isBlank()) {
+				// Older settings without IDs are loaded independently by the agent and dashboard.
+				String key = entry.optString("name") + "\0" + entry.optString("path");
+				id = UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString();
+			}
+			tools.add(new CustomAgentTool(id, entry.optString("name", null), entry.optString("path"),
+					entry.optString("description", ""), entry.optBoolean("enabled", true)));
 		}
 		return tools;
 	}

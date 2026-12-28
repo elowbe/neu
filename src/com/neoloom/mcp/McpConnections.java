@@ -6,6 +6,7 @@ import java.net.http.HttpTimeoutException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -26,8 +27,36 @@ import com.neoloom.mcp.McpServer.ToolResult;
 /** Connections are private to one agent run (or one Settings test), including child processes. */
 public final class McpConnections implements AutoCloseable {
 	private static final Duration TOOL_TIMEOUT = Duration.ofMinutes(15);
-	private final ExecutorService discovery = Executors.newVirtualThreadPerTaskExecutor();
+	private final ToolOutputs outputs;
+	private final NeuMcpTools.GraphHost graphs;
+	private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
 	private final Set<McpClient> clients = ConcurrentHashMap.newKeySet();
+
+	/** Settings connection tests never execute tools or retain outputs. */
+	public McpConnections() {
+		this(null, null);
+	}
+
+	McpConnections(ToolOutputs outputs, NeuMcpTools.GraphHost graphs) {
+		this.graphs = graphs;
+		this.outputs = outputs;
+	}
+
+	// Record the final aliases at publication. Built-ins and renamed tools need no prefix guessing.
+	private final Map<String, String> origins = new LinkedHashMap<>();
+	private final Map<String, String> prompts = new LinkedHashMap<>();
+
+	String serverFor(String tool) {
+		return origins.getOrDefault(tool, "neu");
+	}
+
+	String guidanceFor(Set<String> allowed) {
+		StringBuilder prompt = new StringBuilder();
+		prompts.forEach((name, guidance) -> {
+			if (allowed.contains(name)) prompt.append(guidance);
+		});
+		return prompt.toString();
+	}
 
 	private record Discovered(List<Tool> tools, String prompt) {}
 
@@ -38,18 +67,22 @@ public final class McpConnections implements AutoCloseable {
 		List<McpServerConfig> enabled = configs.stream().filter(McpServerConfig::enabled).toList();
 		List<Callable<Discovered>> tasks = new ArrayList<>();
 		for (var config : enabled) tasks.add(() -> discover(config, resources, folder));
-		var results = discovery.invokeAll(tasks, 15, TimeUnit.SECONDS);
-		if (discovery.isShutdown()) return "";
+		var results = workers.invokeAll(tasks, 15, TimeUnit.SECONDS);
+		if (workers.isShutdown()) return "";
 		StringBuilder prompt = new StringBuilder();
 		for (int i = 0; i < results.size(); i++) {
-			String name = enabled.get(i).name();
+			var config = enabled.get(i);
+			String name = config.name();
+			var source = config.usageSource();
 			try {
 				Discovered server = results.get(i).get();
 				for (Tool tool : server.tools()) {
 					String alias = uniqueName(tool.name(), taken);
+					origins.put(alias, name);
 					tools.put(alias, new Tool(alias, tool.title(), tool.description(), tool.inputSchema(),
-							tool.annotations(), tool.handler(), tool.available()));
+							tool.annotations(), tool.handler(), tool.available(), source));
 				}
+				prompts.put(name, server.prompt());
 				prompt.append(server.prompt());
 			} catch (ExecutionException e) {
 				warning.accept("MCP server " + name + " unavailable. " + problem(e.getCause()));
@@ -68,10 +101,14 @@ public final class McpConnections implements AutoCloseable {
 					BlenderMcpTools.prompt(bridge.isListening(), bridge.address()));
 		}
 
+		if (config.connection() instanceof McpServerConfig.ComfyUI) {
+			return new Discovered(new ComfyUiMcpTools(outputs, workers, graphs).tools(), ComfyUiMcpTools.PROMPT);
+		}
+
 		McpClient client = McpClient.open(config.connection());
 		clients.add(client);
 		try {
-			if (discovery.isShutdown() || Thread.interrupted()) throw new InterruptedException();
+			if (workers.isShutdown() || Thread.interrupted()) throw new InterruptedException();
 			List<Tool> tools = new ArrayList<>();
 			for (McpClient.ToolInfo tool : client.listTools()) {
 				String alias = config.name() + "__" + tool.name().replaceAll("[^a-zA-Z0-9_-]", "_");
@@ -104,7 +141,11 @@ public final class McpConnections implements AutoCloseable {
 			if (!status.ready()) throw new IOException(status.detail());
 			return "Connected to Blender " + status.version();
 		}
-		var result = discovery.submit(() -> discover(config, token -> null, token -> null));
+		if (config.connection() instanceof McpServerConfig.ComfyUI) {
+			ComfyUiMcpTools.models("");
+			return "Connected to ComfyUI";
+		}
+		var result = workers.submit(() -> discover(config, token -> null, token -> null));
 		try {
 			int count = result.get(15, TimeUnit.SECONDS).tools().size();
 			return "Connected · " + count + (count == 1 ? " tool" : " tools");
@@ -128,7 +169,7 @@ public final class McpConnections implements AutoCloseable {
 
 	@Override
 	public void close() {
-		discovery.shutdownNow();
+		workers.shutdownNow();
 		clients.forEach(McpClient::close);
 	}
 }
