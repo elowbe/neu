@@ -1,4 +1,6 @@
-<img width="1920" height="1080" alt="Neu node graph editor" src="https://github.com/user-attachments/assets/9d6694ed-ae92-4527-b1c0-8cce7f24ec00" />
+
+
+https://github.com/user-attachments/assets/41f7be1b-8fec-4053-91e1-9cd6b003fd0f
 
 # Neu
 
