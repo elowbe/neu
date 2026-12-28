@@ -1,3 +1,5 @@
+<img width="1920" height="1080" alt="Neu-Showcase-Cover" src="https://github.com/user-attachments/assets/9d6694ed-ae92-4527-b1c0-8cce7f24ec00" />
+
 # Neu
 
 Neu is a desktop editor for visual programs. Connect nodes to process text, images, audio or video, run a `.neu` graph, or package it as a Java application. This repository combines the Neu editor, JInteractive UI and Loom runtime in one Maven project.
