@@ -7,8 +7,8 @@ import java.awt.image.BufferedImage;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -88,11 +88,17 @@ class AgentStatisticsPageTest {
 			page.onMouseDown(settings, new Vector2D(670, 30), area);
 			page.draw(settings, g, area);
 			assertEquals(2, queries.get());
+			long later = System.currentTimeMillis() + 61_000;
+			page.load(later);
+			assertEquals(3, queries.get());
+			page.load(later + 1000);
+			assertEquals(3, queries.get());
 			page.onMouseDown(settings, new Vector2D(200, 30), area);
 			page.draw(settings, g, area);
 			page.onMouseDown(settings, new Vector2D(430, 30), area);
 			page.draw(settings, g, area);
-			assertEquals(2, queries.get());
+			page.load(later + 120_000);
+			assertEquals(3, queries.get());
 			assertEquals(1, window.get());
 		} finally {
 			g.dispose();

@@ -61,14 +61,13 @@ final class AgentChecklist {
 	void draw(Graphics2D g, ChatMarkdown.Theme theme, boolean running, int mx, int my) {
 		if (bounds.isEmpty()) return;
 		boolean hover = bounds.contains(mx, my);
-		g.setColor(hover ? NeuUI.HOVER : NeuUI.SURFACE);
-		g.fillRoundRect(bounds.x, bounds.y, bounds.width, bounds.height, 14, 14);
+		AgentStyle.card(g, bounds, hover);
 
 		int x = bounds.x + PAD;
 		int right = bounds.x + bounds.width - PAD;
 		int cy = bounds.y + 16;
-		Color color = progress.done() ? NeuUI.SUCCESS : running ? NeuUI.INFO : NeuUI.MUTED;
-		AIChatDisplay.drawDisclosure(g, x + 6, cy, expanded, hover ? NeuUI.TEXT : NeuUI.MUTED);
+		Color color = running || progress.done() ? NeuUI.accent() : NeuUI.MUTED;
+		AIChatDisplay.drawDisclosure(g, x + 6, cy, expanded, hover || expanded ? NeuUI.accent() : NeuUI.MUTED);
 		g.setFont(theme.bold);
 		FontMetrics fm = g.getFontMetrics();
 		String percent = Math.round(progress.fraction() * 100) + "%";
@@ -84,7 +83,7 @@ final class AgentChecklist {
 			int y = bounds.y + HEADER + row * ROW + ROW / 2;
 			boolean done = index < progress.completed();
 			boolean current = running && index == progress.completed();
-			g.setColor(done ? NeuUI.SUCCESS : current ? NeuUI.INFO : NeuUI.GHOST);
+			g.setColor(current ? NeuUI.accent() : NeuUI.GHOST);
 			g.drawOval(x, y - 7, 14, 14);
 			if (done) AIChatDisplay.drawCheck(g, x + 7, y, NeuUI.SUCCESS);
 			if (current) g.fillOval(x + 4, y - 3, 6, 6);

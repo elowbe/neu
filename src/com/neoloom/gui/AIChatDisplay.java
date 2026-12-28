@@ -148,30 +148,15 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private static final int FILE_CARD_HEIGHT = 52;
 
 	// Colors (dark theme, Neu accent)
-	private static final Color BACKGROUND_COLOR = Colors.black;
-	private static final Color CHAT_BACKGROUND = Colors.black;
-	private static final Color INPUT_BACKGROUND = new Color(0x1C1C20);
-	private static final Color COMPOSER_BACKGROUND = new Color(0x0B0B0D);
 	private static final Color TEXT_COLOR = NeuUI.TEXT;
 	private static final Color SECONDARY_TEXT = NeuUI.MUTED;
 	private static final Color FAINT_TEXT = NeuUI.DIM;
-	private static final Color USER_MESSAGE_BG = new Color(0x1158A6);
-	private static final Color ASSISTANT_MESSAGE_BG = new Color(0x1C1C20);
-	private static final Color SYSTEM_MESSAGE_BG = new Color(0x1A2C3D);
-	private static final Color USER_BUBBLE = new Color(0x141417);
-	private static final Color USER_BUBBLE_BORDER = new Color(0x2A2A30);
-	private static final Color SELECTION_COLOR = new Color(0x264F78);
-	private static final Color TYPING_INDICATOR = NeuUI.INFO;
 	private static final Color ERROR_COLOR = NeuUI.DANGER;
-	private static final Color ERROR_CARD = new Color(0x1F0F12);
 	private static final Color SUCCESS_COLOR = NeuUI.SUCCESS;
-	private static final Color BUTTON_HOVER = new Color(0x2A2A30);
-	private static final Color ROW_HOVER = new Color(0x111114);
-	private static final Color SEND_BUTTON_COLOR = new Color(0x238636);
-	private static final Color SEND_BUTTON_HOVER = new Color(0x2EA043);
-	private static final Color CLEAR_BUTTON_COLOR = new Color(0xDA3633);
-	private static final Color MENTION_TEXT = new Color(0xFFB3C9);
-	private static final Color MENTION_QUERY = new Color(0xFF8FB1);
+	private static final Color BUTTON_HOVER = NeuUI.HOVER;
+	private static final Color ROW_HOVER = NeuUI.SURFACE;
+	private static final Color MENTION_TEXT = NeuUI.mix(NeuUI.accent(), TEXT_COLOR, 0.65f);
+	private static final Color MENTION_QUERY = AgentStyle.ACCENT_TEXT;
 
 	private static final Cursor TEXT_CURSOR = new Cursor(Cursor.TEXT_CURSOR);
 	private static final Cursor HAND_CURSOR = new Cursor(Cursor.HAND_CURSOR);
@@ -471,14 +456,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 
 		public enum MessageRole {
-			USER("You", USER_MESSAGE_BG), ASSISTANT("AI", ASSISTANT_MESSAGE_BG), SYSTEM("System", SYSTEM_MESSAGE_BG);
+			USER("You"), ASSISTANT("AI"), SYSTEM("System");
 
 			public final String displayName;
-			public final Color backgroundColor;
+			public final Color backgroundColor = NeuUI.PANEL;
 
-			MessageRole(String displayName, Color backgroundColor) {
+			MessageRole(String displayName) {
 				this.displayName = displayName;
-				this.backgroundColor = backgroundColor;
 			}
 		}
 
@@ -883,7 +867,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 
 		// Draw main background
-		g2d.setColor(BACKGROUND_COLOR);
+		g2d.setColor(NeuUI.PANEL);
 		g2d.fillRect(0, 0, width + 1, height + 10);
 
 		// The composer sizes itself to its text, and the chat takes what is left.
@@ -1087,7 +1071,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 		drawModelButton(g2d);
 		if (showThinking) {
-			drawPill(g2d, thinkingButton, icon(FontAwesome.LIGHTBULB_O, 13, NeuUI.WARNING), null,
+			drawPill(g2d, thinkingButton, icon(FontAwesome.LIGHTBULB_O, 13, NeuUI.accent()), null,
 					capitalize(getReasoningEffort()), thinkingDropdownOpen, true);
 		}
 		if (showConfig) {
@@ -1098,9 +1082,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	/** A rounded picker like the project panel's branch pill: icon, text, caret. */
 	private void drawPill(Graphics2D g2d, Rectangle b, Icon leading, String prefix, String text, boolean open,
 			boolean enabled) {
-		float hover = enabled && (open || b.contains(lastMouse)) ? 1f : 0f;
-		g2d.setColor(NeuUI.withAlpha(Color.white, 0.03f + 0.08f * hover));
-		g2d.fill(NeuUI.round(b, 16));
+		boolean hover = enabled && (open || b.contains(lastMouse));
+		AgentStyle.surface(g2d, b, 16, hover ? AgentStyle.HOVER_BORDER : NeuUI.HAIRLINE);
 		float cy = b.y + b.height / 2f;
 		int x = b.x + 9;
 		if (leading != null) {
@@ -1215,7 +1198,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawClaudeConfigButton(Graphics2D g2d) {
 		boolean locked = isClaudeConfigLocked();
 		Icon leading = locked ? icon(FontAwesome.LOCK, 12, SECONDARY_TEXT)
-				: icon(FontAwesome.USER_CIRCLE_O, 13, NeuUI.INFO);
+				: icon(FontAwesome.USER_CIRCLE_O, 13, NeuUI.accent());
 		drawPill(g2d, claudeConfigButton, leading, null, claudeConfigText(), claudeConfigDropdownOpen, !locked);
 	}
 
@@ -1233,7 +1216,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawClaudeConfigDropdown(Graphics2D g2d) {
 		Rectangle r = claudeConfigDropdownRect();
 		boolean locked = isClaudeConfigLocked();
-		NeuUI.popup(g2d, r);
+		AgentStyle.popup(g2d, r);
 		NeuUI.sectionLabel(g2d, locked ? "SESSION LOCKED · CLEAR CHAT TO SWITCH" : "CLAUDE CODE PROFILE", r.x + 14,
 				r.y + 18);
 		claudeConfigDropdownItemBounds.clear();
@@ -1261,7 +1244,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawThinkingDropdown(Graphics2D g2d) {
 		String[] options = reasoningEffortOptionsForModel(selectedModel);
 		Rectangle r = thinkingDropdownRect();
-		NeuUI.popup(g2d, r);
+		AgentStyle.popup(g2d, r);
 		NeuUI.sectionLabel(g2d, "THINKING · " + thinkingSourceLabel(selectedModel), r.x + 14, r.y + 18);
 		thinkingDropdownItemBounds.clear();
 		String current = getReasoningEffort();
@@ -1334,7 +1317,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int contentHeight = rows * rowHeight + 8; // padding
 		int viewportHeight = Math.min(contentHeight, maxViewportHeight);
 
-		NeuUI.popup(g2d, new Rectangle(dropdownX, dropdownY, dropdownWidth, viewportHeight));
+		AgentStyle.popup(g2d, new Rectangle(dropdownX, dropdownY, dropdownWidth, viewportHeight));
 
 		Shape oldClip = g2d.getClip();
 		g2d.clip(new Rectangle(dropdownX + 2, dropdownY + 2, dropdownWidth - 4, viewportHeight - 4));
@@ -1398,7 +1381,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawChatArea(Graphics2D g2d, ChatViewport vp, List<ChatMessage> source, Conversation conv,
 			boolean emptyState, int mx, int my, List<ChatMarkdown.Hit> hits, List<MessageBox> boxes) {
 		Rectangle area = vp.area;
-		g2d.setColor(CHAT_BACKGROUND);
+		g2d.setColor(NeuUI.PANEL);
 		g2d.fillRect(area.x, area.y, area.width, area.height);
 
 		List<ChatMessage> snapshot = new ArrayList<>(source);
@@ -1505,7 +1488,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		updateScroll(child);
 		Shape clip = g.getClip();
 		g.clip(body);
-		g.setColor(USER_BUBBLE_BORDER);
+		g.setColor(AgentStyle.ACCENT_BORDER);
 		g.fillRect(body.x + 9, body.y, 2, body.height);
 		int firstHit = hits.size(), firstBox = boxes.size();
 		drawRows(g, child, layout, body.x + GUTTER, body.y + LOG_PAD - Math.round(child.scrollPos),
@@ -1568,7 +1551,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int barX = area.x + area.width - 6;
 		vp.scrollThumb.setBounds(barX - 6, thumbY, 14, thumbH);
 		boolean active = vp.draggingScrollbar || vp.scrollThumb.contains(mx, my);
-		g2d.setColor(active ? Colors.lightgray : BUTTON_HOVER);
+		g2d.setColor(active ? SECONDARY_TEXT : AgentStyle.BORDER);
 		g2d.fillRoundRect(barX, thumbY, active ? 5 : 4, thumbH, 4, 4);
 	}
 
@@ -1584,10 +1567,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int h = 24;
 		Rectangle r = new Rectangle(area.x + (area.width - w) / 2, area.y + area.height - h - 10, w, h);
 		boolean hover = r.contains(mx, my);
-		g2d.setColor(hover ? INPUT_BACKGROUND : USER_BUBBLE);
-		g2d.fillRoundRect(r.x, r.y, r.width, r.height, h, h);
-		g2d.setColor(vp.unreadBelow ? Neu.neuColor : USER_BUBBLE_BORDER);
-		g2d.drawRoundRect(r.x, r.y, r.width, r.height, h, h);
+		AgentStyle.surface(g2d, r, h, vp.unreadBelow || hover ? NeuUI.accent() : AgentStyle.BORDER);
 		g2d.setColor(TEXT_COLOR);
 		Stroke old = g2d.getStroke();
 		g2d.setStroke(new BasicStroke(1.6f));
@@ -1612,7 +1592,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int cx = area.x + area.width / 2;
 
 		// Accent mark
-		g2d.setColor(Neu.neuColor);
+		g2d.setColor(NeuUI.accent());
 		g2d.fillOval(cx - 4, y - 16, 8, 8);
 
 		g2d.setFont(theme.heading);
@@ -1632,11 +1612,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int w = Math.min(area.width - 40, bodyFm.stringWidth(prompt) + 32);
 			Rectangle chip = new Rectangle(cx - w / 2, y, w, chipH);
 			boolean hover = chip.contains(mx, my);
-			g2d.setColor(hover ? USER_BUBBLE : Colors.black);
-			g2d.fillRoundRect(chip.x, chip.y, chip.width, chip.height, chipH, chipH);
-			g2d.setColor(hover ? Neu.neuColor : USER_BUBBLE_BORDER);
-			g2d.drawRoundRect(chip.x, chip.y, chip.width, chip.height, chipH, chipH);
-			g2d.setColor(hover ? TEXT_COLOR : new Color(0xC9D1D9));
+			AgentStyle.surface(g2d, chip, chipH, hover ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
+			g2d.setColor(hover ? TEXT_COLOR : SECONDARY_TEXT);
 			g2d.drawString(ellipsize(bodyFm, prompt, w - 32), chip.x + 16,
 					chip.y + (chipH + bodyFm.getAscent()) / 2 - 2);
 			hits.add(new ChatMarkdown.Hit(chip, HIT_CHIP, prompt, null));
@@ -1657,13 +1634,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		long now = System.currentTimeMillis();
 		int cy = y + h / 2;
 		boolean stopping = conv.isStopping();
-		drawSpinner(g2d, x + 7, cy, stopping ? Colors.orange : Neu.neuColor, now);
+		drawSpinner(g2d, x + 7, cy, stopping ? SECONDARY_TEXT : NeuUI.accent(), now);
 		g2d.setFont(theme.body);
 		FontMetrics fm = g2d.getFontMetrics();
 		int tx = x + GUTTER;
 		int baseline = cy + fm.getAscent() / 2 - 1;
 		String status = stopping ? "Stopping…" : "Working…";
-		g2d.setColor(stopping ? Colors.orange : TEXT_COLOR);
+		g2d.setColor(stopping ? SECONDARY_TEXT : TEXT_COLOR);
 		g2d.drawString(status, tx, baseline);
 		tx += fm.stringWidth(status + " ");
 		long started = conv.runStartedAt;
@@ -1898,21 +1875,18 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int cy = box.y + 8 + bold.getHeight() / 2;
 		int left = box.x + 26, right = box.x + box.width - 10;
 		boolean hover = box.contains(mx, my);
-		g.setColor(hover ? INPUT_BACKGROUND : USER_BUBBLE);
-		g.fillRoundRect(box.x, box.y, box.width, box.height, 14, 14);
-		g.setColor(hover ? SECONDARY_TEXT : USER_BUBBLE_BORDER);
-		g.drawRoundRect(box.x, box.y, box.width - 1, box.height - 1, 14, 14);
-		drawDisclosure(g, box.x + 12, cy, m.expanded, TEXT_COLOR);
+		AgentStyle.card(g, box, hover);
+		drawDisclosure(g, box.x + 12, cy, m.expanded, hover || m.expanded ? NeuUI.accent() : SECONDARY_TEXT);
 		g.setFont(theme.small);
 		ChatMessage.MessageState state = m.state;
 		boolean running = state == ChatMessage.MessageState.STREAMING;
 		boolean canStop = running && log.stop != null;
 		if (canStop) {
 			int width = small.stringWidth("Stop") + 18;
-			Rectangle stop = new Rectangle(right - width, cy - 11, width, 22);
-			g.setColor(stop.contains(mx, my) ? ERROR_CARD : BUTTON_HOVER);
-			g.fillRoundRect(stop.x, stop.y, width, stop.height, 10, 10);
-			g.setColor(stop.contains(mx, my) ? ERROR_COLOR : TEXT_COLOR);
+			Rectangle stop = new Rectangle(right - width, cy - 10, width, 20);
+			boolean stopHover = stop.contains(mx, my);
+			AgentStyle.surface(g, stop, 10, stopHover ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
+			g.setColor(stopHover ? AgentStyle.ACCENT_TEXT : TEXT_COLOR);
 			g.drawString("Stop", stop.x + 9, NeuUI.baseline(small, cy));
 			hits.add(new ChatMarkdown.Hit(stop, HIT_STOP_CHILD, null, m));
 			right = stop.x - 10;
@@ -1925,17 +1899,18 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		};
 		long elapsed = log.elapsedMillis();
 		String time = elapsed < 1000 && !running ? elapsed + "ms" : formatElapsed(elapsed);
-		String detail = status + " · " + time;
-		right -= small.stringWidth(detail);
-		g.setColor(switch (state) {
-		case COMPLETE -> SUCCESS_COLOR;
-		case ERROR -> ERROR_COLOR;
-		case CANCELLED -> SECONDARY_TEXT;
-		default -> NeuUI.INFO;
-		});
-		g.drawString(detail, right, NeuUI.baseline(small, cy));
-		if (running) {
-			drawSpinner(g, right - 12, cy, NeuUI.INFO, System.currentTimeMillis());
+		String duration = " · " + time;
+		right -= small.stringWidth(duration);
+		g.setColor(SECONDARY_TEXT);
+		g.drawString(duration, right, NeuUI.baseline(small, cy));
+		right -= small.stringWidth(status);
+		boolean failed = state == ChatMessage.MessageState.ERROR;
+		g.setColor(failed ? ERROR_COLOR : running ? AgentStyle.ACCENT_TEXT : SECONDARY_TEXT);
+		g.drawString(status, right, NeuUI.baseline(small, cy));
+		if (running || failed || state == ChatMessage.MessageState.COMPLETE) {
+			if (running) drawSpinner(g, right - 12, cy, NeuUI.accent(), System.currentTimeMillis());
+			else if (failed) drawCross(g, right - 12, cy, ERROR_COLOR);
+			else drawCheck(g, right - 12, cy, SUCCESS_COLOR);
 			right -= 22;
 		}
 		g.setColor(TEXT_COLOR);
@@ -1962,9 +1937,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int width = small.stringWidth(label) + 12;
 			Rectangle button = new Rectangle(textRight - width, baseline - small.getAscent() - 2,
 					width, small.getHeight() + 4);
-			g.setColor(button.contains(mx, my) ? BUTTON_HOVER : USER_BUBBLE_BORDER);
-			g.fillRoundRect(button.x, button.y, button.width, button.height, 9, 9);
-			g.setColor(button.contains(mx, my) ? TEXT_COLOR : NeuUI.INFO);
+			g.setColor(button.contains(mx, my) ? TEXT_COLOR : AgentStyle.ACCENT_TEXT);
 			g.drawString(label, button.x + 6, baseline);
 			hits.add(new ChatMarkdown.Hit(button, HIT_ACCESS, null, m));
 			textRight = button.x - 8;
@@ -1985,10 +1958,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int contentWidth = Math.max(hasText ? layout.contentWidth : 0, extentX(thumbs));
 		int bubbleWidth = Math.min(maxBubble, Math.max(40, contentWidth + USER_PAD_X * 2));
 		int bx = box.x + box.width - bubbleWidth;
-		g2d.setColor(USER_BUBBLE);
-		g2d.fillRoundRect(bx, box.y, bubbleWidth, box.height, 16, 16);
-		g2d.setColor(hover ? Colors.gray : USER_BUBBLE_BORDER);
-		g2d.drawRoundRect(bx, box.y, bubbleWidth, box.height, 16, 16);
+		Rectangle bubble = new Rectangle(bx, box.y, bubbleWidth, box.height);
+		AgentStyle.surface(g2d, bubble, 16, hover ? AgentStyle.HOVER_BORDER : AgentStyle.ACCENT_BORDER);
 		int textHeight = 0;
 		if (hasText) {
 			ChatMarkdown.draw(g2d, theme, layout, bx + USER_PAD_X, box.y + USER_PAD_Y, TEXT_COLOR, 0, 0, mx, my, hits,
@@ -2012,7 +1983,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		boolean streaming = m.state == ChatMessage.MessageState.STREAMING;
 		FontMetrics fm = g2d.getFontMetrics(theme.body);
 		int dotY = box.y + fm.getHeight() / 2;
-		Color accent = Neu.neuColor;
+		Color accent = NeuUI.accent();
 		if (streaming) {
 			int alpha = (int) (150 + 105 * Math.sin(now * 0.006));
 			accent = new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), Math.max(0, Math.min(255, alpha)));
@@ -2046,10 +2017,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	private void drawErrorMessage(Graphics2D g2d, ChatMessage m, Rectangle box, boolean hover, int mx, int my,
 			List<ChatMarkdown.Hit> hits) {
-		g2d.setColor(ERROR_CARD);
-		g2d.fillRoundRect(box.x, box.y, box.width, box.height, 12, 12);
-		g2d.setColor(new Color(ERROR_COLOR.getRed(), ERROR_COLOR.getGreen(), ERROR_COLOR.getBlue(), 160));
-		g2d.drawRoundRect(box.x, box.y, box.width, box.height, 12, 12);
+		AgentStyle.surface(g2d, box, 14, NeuUI.withAlpha(ERROR_COLOR, 0.65f));
 		FontMetrics fm = g2d.getFontMetrics(theme.body);
 		int cx = box.x + CARD_PAD + 6;
 		int cy = box.y + CARD_PAD + fm.getHeight() / 2;
@@ -2130,7 +2098,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		case STREAMING:
 		case SENDING:
 		case WAITING:
-			drawSpinner(g2d, box.x + 7, cy, Neu.neuColor, now);
+			drawSpinner(g2d, box.x + 7, cy, NeuUI.accent(), now);
 			break;
 		case ERROR:
 			drawCross(g2d, box.x + 7, cy, ERROR_COLOR);
@@ -2213,7 +2181,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				|| latest.state == ChatMessage.MessageState.WAITING;
 		int ix = tx + 7;
 		if (running) {
-			drawSpinner(g2d, ix, cy, thinking ? SECONDARY_TEXT : Neu.neuColor, System.currentTimeMillis());
+			drawSpinner(g2d, ix, cy, thinking ? SECONDARY_TEXT : NeuUI.accent(), System.currentTimeMillis());
 		} else if (thinking) {
 			g2d.setColor(FAINT_TEXT);
 			for (int i = 0; i < 3; i++) {
@@ -2307,13 +2275,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawInteractiveMessage(Graphics2D g2d, ChatMessage m, Rectangle box, int mx, int my,
 			List<ChatMarkdown.Hit> hits) {
 		boolean waiting = m.state == ChatMessage.MessageState.WAITING;
-		g2d.setColor(Colors.black);
-		g2d.fillRoundRect(box.x, box.y, box.width, box.height, 14, 14);
-		Stroke oldStroke = g2d.getStroke();
-		g2d.setStroke(new BasicStroke(waiting ? 1.6f : 1f));
-		g2d.setColor(waiting ? Neu.neuColor : USER_BUBBLE_BORDER);
-		g2d.drawRoundRect(box.x, box.y, box.width, box.height, 14, 14);
-		g2d.setStroke(oldStroke);
+		AgentStyle.surface(g2d, box, 14, waiting ? NeuUI.accent() : AgentStyle.BORDER);
 
 		ChatMarkdown.Layout layout = layoutFor(g2d, m, Kind.INTERACTIVE, box.width - CARD_PAD * 2);
 		ChatMarkdown.draw(g2d, theme, layout, box.x + CARD_PAD, box.y + CARD_PAD, TEXT_COLOR, 0, 0, mx, my, hits, m);
@@ -2325,8 +2287,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int buttonsY = y + 12;
 			m.confirmButtonBounds = new Rectangle(bx, buttonsY, 110, 28);
 			m.cancelButtonBounds = new Rectangle(bx + 110 + 10, buttonsY, 110, 28);
-			drawPillButton(g2d, m.confirmButtonBounds, "Confirm", SEND_BUTTON_COLOR, SEND_BUTTON_HOVER, mx, my);
-			drawPillButton(g2d, m.cancelButtonBounds, "Cancel", Colors.darkgray, BUTTON_HOVER, mx, my);
+			drawPillButton(g2d, m.confirmButtonBounds, "Confirm", NeuUI.ButtonStyle.PRIMARY, mx, my);
+			drawPillButton(g2d, m.cancelButtonBounds, "Cancel", NeuUI.ButtonStyle.SECONDARY, mx, my);
 		} else if (m.type == MessageType.ASK && waiting && !m.askHandled) {
 			g2d.setFont(theme.body);
 			g2d.setColor(SECONDARY_TEXT);
@@ -2334,8 +2296,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int buttonsY = y + 8 + fm.getHeight() + 6;
 			m.confirmButtonBounds = new Rectangle(bx, buttonsY, 110, 28);
 			m.cancelButtonBounds = new Rectangle(bx + 110 + 10, buttonsY, 110, 28);
-			drawPillButton(g2d, m.confirmButtonBounds, "Submit", SEND_BUTTON_COLOR, SEND_BUTTON_HOVER, mx, my);
-			drawPillButton(g2d, m.cancelButtonBounds, "Cancel", Colors.darkgray, BUTTON_HOVER, mx, my);
+			drawPillButton(g2d, m.confirmButtonBounds, "Submit", NeuUI.ButtonStyle.PRIMARY, mx, my);
+			drawPillButton(g2d, m.cancelButtonBounds, "Cancel", NeuUI.ButtonStyle.SECONDARY, mx, my);
 		} else {
 			m.confirmButtonBounds = null;
 			m.cancelButtonBounds = null;
@@ -2346,7 +2308,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				g2d.setFont(timeFont);
 				FontMetrics tfm = g2d.getFontMetrics();
 				String timeText = formatDuration(remaining);
-				g2d.setColor(remaining <= 5000 ? ERROR_COLOR : TYPING_INDICATOR);
+				g2d.setColor(remaining <= 5000 ? NeuUI.accent() : AgentStyle.ACCENT_TEXT);
 				g2d.drawString(timeText, box.x + (box.width - tfm.stringWidth(timeText)) / 2,
 						y + 8 + tfm.getAscent());
 			} else if (m.state == ChatMessage.MessageState.CANCELLED || m.state == ChatMessage.MessageState.ERROR) {
@@ -2358,15 +2320,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 	}
 
-	private void drawPillButton(Graphics2D g2d, Rectangle r, String text, Color color, Color hoverColor, int mx,
-			int my) {
-		boolean hover = r.contains(mx, my);
-		g2d.setColor(hover ? hoverColor : color);
-		g2d.fillRoundRect(r.x, r.y, r.width, r.height, r.height, r.height);
-		g2d.setFont(theme.body);
-		FontMetrics fm = g2d.getFontMetrics();
-		g2d.setColor(Colors.white);
-		g2d.drawString(text, r.x + (r.width - fm.stringWidth(text)) / 2, r.y + (r.height + fm.getAscent()) / 2 - 2);
+	private static void drawPillButton(Graphics2D g, Rectangle r, String text, NeuUI.ButtonStyle style, int mx, int my) {
+		NeuUI.button(g, r, text, style, r.contains(mx, my) ? 1f : 0f);
 	}
 
 	/**
@@ -2378,10 +2333,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int size = 20;
 		Rectangle copy = new Rectangle(anchorX - size, y, size, size);
 		boolean hover = copy.contains(mx, my);
-		g2d.setColor(hover ? INPUT_BACKGROUND : Colors.black);
-		g2d.fillRoundRect(copy.x, copy.y, copy.width, copy.height, 6, 6);
-		g2d.setColor(hover ? Colors.gray : USER_BUBBLE_BORDER);
-		g2d.drawRoundRect(copy.x, copy.y, copy.width, copy.height, 6, 6);
+		AgentStyle.surface(g2d, copy, 6, hover ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
 		g2d.setColor(hover ? TEXT_COLOR : SECONDARY_TEXT);
 		g2d.drawRoundRect(copy.x + 5, copy.y + 7, 7, 8, 2, 2);
 		g2d.drawRoundRect(copy.x + 8, copy.y + 4, 7, 8, 2, 2);
@@ -2466,16 +2418,15 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawComposer(Graphics2D g2d, int mx, int my) {
 		Rectangle r = composerRect;
 		boolean asking = hasPendingAsk();
-		Stroke oldStroke = g2d.getStroke();
-		NeuUI.input(g2d, r, asking ? 1f : isFocused() ? 0.6f : 0f, false);
-		g2d.setStroke(oldStroke);
+		AgentStyle.surface(g2d, r, NeuUI.CONTROL_ARC,
+				asking ? NeuUI.accent() : isFocused() ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
 
 		for (int i = 0; i < attachmentBounds.size() && i < attachments.size(); i++) {
 			Rectangle thumb = attachmentBounds.get(i);
 			drawThumbnail(g2d, attachments.get(i), thumb, thumb.contains(mx, my));
 			Rectangle x = attachmentRemoveBounds.get(i);
 			boolean hoverX = x.contains(mx, my);
-			g2d.setColor(hoverX ? CLEAR_BUTTON_COLOR : new Color(0, 0, 0, 190));
+			g2d.setColor(hoverX ? NeuUI.accent() : new Color(0, 0, 0, 190));
 			g2d.fillOval(x.x, x.y, x.width, x.height);
 			drawCross(g2d, x.x + x.width / 2, x.y + x.height / 2, Colors.white);
 		}
@@ -2497,7 +2448,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int railH = inputTextRect.height;
 			int thumbH = Math.max(12, (railH * railH) / (railH + maxInputScrollOffset));
 			int thumbY = inputTextRect.y + (inputScrollOffset * (railH - thumbH)) / maxInputScrollOffset;
-			g2d.setColor(BUTTON_HOVER);
+			g2d.setColor(AgentStyle.BORDER);
 			g2d.fillRoundRect(r.x + r.width - 7, thumbY, 3, thumbH, 3, 3);
 		}
 
@@ -2515,16 +2466,15 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		} else {
 			hint = "@ projects  ·  / commands  ·  snip or drop files  ·  shift+enter new line";
 		}
-		g2d.setColor(historyIndex != -1 ? TYPING_INDICATOR : FAINT_TEXT);
+		g2d.setColor(historyIndex != -1 ? AgentStyle.ACCENT_TEXT : FAINT_TEXT);
 		g2d.drawString(ellipsize(sfm, hint, hintRight - r.x - INPUT_PAD_X), r.x + INPUT_PAD_X, hintBaseline);
 
 		drawSnipButton(g2d, mx, my);
 		if (stopButton.width > 0) {
 			boolean stopping = conversation.isStopping();
 			boolean hover = stopButton.contains(mx, my);
-			g2d.setColor(stopping ? Colors.orange : hover ? Colors.red : Colors.darkred);
-			g2d.fillOval(stopButton.x, stopButton.y, stopButton.width, stopButton.height);
-			g2d.setColor(Colors.white);
+			AgentStyle.surface(g2d, stopButton, stopButton.height, hover ? NeuUI.accent() : AgentStyle.ACCENT_BORDER);
+			g2d.setColor(stopping ? SECONDARY_TEXT : NeuUI.accent());
 			int cx = stopButton.x + stopButton.width / 2;
 			int cy = stopButton.y + stopButton.height / 2;
 			g2d.fillRoundRect(cx - 5, cy - 5, 10, 10, 3, 3);
@@ -2579,7 +2529,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		Graphics2D g = (Graphics2D) g2d.create();
 		try {
 			RoundRectangle2D shape = new RoundRectangle2D.Float(r.x, r.y, r.width, r.height, 10, 10);
-			g.setColor(INPUT_BACKGROUND);
+			g.setColor(NeuUI.PANEL);
 			g.fill(shape);
 			if (thumb != null) {
 				g.clip(shape);
@@ -2601,7 +2551,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				g.drawString(label, r.x + (r.width - fm.stringWidth(label)) / 2,
 						r.y + (r.height + fm.getAscent()) / 2 - 2);
 			}
-			g.setColor(hover ? Colors.gray : USER_BUBBLE_BORDER);
+			g.setColor(hover ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
 			g.draw(shape);
 		} finally {
 			g.dispose();
@@ -2627,7 +2577,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		Graphics2D g = (Graphics2D) g2d.create();
 		try {
 			RoundRectangle2D shape = new RoundRectangle2D.Float(r.x, r.y, r.width, r.height, 10, 10);
-			g.setColor(INPUT_BACKGROUND);
+			g.setColor(NeuUI.PANEL);
 			g.fill(shape);
 			g.clip(shape);
 			int pad = Math.max(6, r.height / 8);
@@ -2635,11 +2585,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int bx = r.x + pad;
 			int by = r.y + (r.height - badge) / 2;
 			String type = file.isDirectory() ? "DIR" : fileTypeLabel(file);
-			g.setColor(fileTypeColor(file));
-			g.fillRoundRect(bx, by, badge, badge, 8, 8);
+			AgentStyle.surface(g, new Rectangle(bx, by, badge, badge), 8, AgentStyle.ACCENT_BORDER);
 			g.setFont(theme.small.deriveFont(Font.BOLD, Math.max(8f, Math.min(11f, badge / 3.2f))));
 			FontMetrics bfm = g.getFontMetrics();
-			g.setColor(Colors.white);
+			g.setColor(AgentStyle.ACCENT_TEXT);
 			g.drawString(type, bx + (badge - bfm.stringWidth(type)) / 2, by + (badge + bfm.getAscent()) / 2 - 2);
 
 			int tx = bx + badge + pad;
@@ -2656,7 +2605,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				g.drawString(ellipsize(fm, detail, textWidth), tx, nameY + fm.getHeight());
 			}
 			g.setClip(g2d.getClip());
-			g.setColor(hover ? Colors.gray : USER_BUBBLE_BORDER);
+			g.setColor(hover ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
 			g.draw(shape);
 		} finally {
 			g.dispose();
@@ -2668,10 +2617,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		Graphics2D g = (Graphics2D) g2d.create();
 		try {
 			g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-			g.setColor(new Color(BACKGROUND_COLOR.getRed(), BACKGROUND_COLOR.getGreen(), BACKGROUND_COLOR.getBlue(), 215));
+			g.setColor(NeuUI.withAlpha(NeuUI.PANEL, 0.84f));
 			g.fillRect(0, 0, width, height);
 			int inset = PADDING;
-			g.setColor(Neu.neuColor);
+			g.setColor(NeuUI.accent());
 			g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 10f,
 					new float[] { 8f, 6f }, 0f));
 			g.drawRoundRect(inset, inset, width - inset * 2, height - inset * 2, 16, 16);
@@ -2700,22 +2649,6 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 		ext = ext.toUpperCase(Locale.ROOT);
 		return ext.length() > 4 ? ext.substring(0, 4) : ext;
-	}
-
-	private static Color fileTypeColor(File file) {
-		if (file.isDirectory()) {
-			return new Color(0x6E7681);
-		}
-		return switch (extensionOf(file)) {
-		case "pdf" -> new Color(0xC2413B);
-		case "doc", "docx", "rtf", "odt", "pages" -> new Color(0x2F6FD0);
-		case "xls", "xlsx", "csv", "tsv", "ods", "numbers" -> new Color(0x2E8B57);
-		case "ppt", "pptx", "key", "odp" -> new Color(0xD0742F);
-		case "mp4", "m4v", "mov", "mkv", "webm", "avi", "mpg", "mpeg" -> new Color(0x8A4FD0);
-		case "wav", "ogg", "mp3", "flac", "m4a", "mid", "midi" -> new Color(0xC23B8A);
-		case "neu" -> Neu.neuColor;
-		default -> new Color(0x57606A);
-		};
 	}
 
 	/** "PDF · 2.4 MB", "Folder"… */
@@ -2892,7 +2825,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		case SPAN_QUERY:
 			return MENTION_QUERY;
 		case SPAN_COMMAND:
-			return TYPING_INDICATOR;
+			return AgentStyle.ACCENT_TEXT;
 		case SPAN_CODE:
 			return ChatMarkdown.CODE_TEXT;
 		default:
@@ -2911,9 +2844,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int lineHeight = fm.getHeight();
 		int caretLine = caretVisualLine(wrappedLines);
 		byte[][] spans = new byte[inputLines.size()][];
-		Color accent = Neu.neuColor;
-		Color badgeFill = new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), 45);
-		Color badgeBorder = new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), 150);
+		Color accent = NeuUI.accent();
 
 		for (int i = 0; i < wrappedLines.size(); i++) {
 			WrappedLine wl = wrappedLines.get(i);
@@ -2940,9 +2871,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				}
 				int x1 = tr.x + fm.stringWidth(original.substring(wl.startColumn, c));
 				int x2 = tr.x + fm.stringWidth(original.substring(wl.startColumn, end));
-				g2d.setColor(badgeFill);
-				g2d.fillRoundRect(x1 - 1, y + 1, x2 - x1 + 2, lineHeight - 2, 6, 6);
-				g2d.setColor(badgeBorder);
+				g2d.setColor(AgentStyle.ACCENT_BORDER);
 				g2d.drawRoundRect(x1 - 1, y + 1, x2 - x1 + 2, lineHeight - 2, 6, 6);
 				c = end;
 			}
@@ -2968,7 +2897,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			if (isFocused() && cursorBlink && i == caretLine) {
 				int col = Math.max(0, Math.min(cursorColumn - wl.startColumn, wl.text.length()));
 				int caretX = tr.x + fm.stringWidth(wl.text.substring(0, col));
-				g2d.setColor(Colors.white);
+				g2d.setColor(accent);
 				g2d.fillRect(caretX, y + 2, 2, lineHeight - 4);
 			}
 		}
@@ -3079,7 +3008,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			if (lineBreakSelected) {
 				selectionWidth += fm.charWidth(' ');
 			}
-			g2d.setColor(SELECTION_COLOR);
+			g2d.setColor(NeuUI.withAlpha(NeuUI.accent(), 0.38f));
 			g2d.fillRect(selectionX, y + 1, selectionWidth, fm.getHeight() - 2);
 		}
 	}
@@ -3100,10 +3029,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		suggestionRect = r;
 		suggestionRowBounds.clear();
 
-		g2d.setColor(new Color(0x0D1117));
-		g2d.fillRoundRect(r.x, r.y, r.width, r.height, 12, 12);
-		g2d.setColor(USER_BUBBLE_BORDER);
-		g2d.drawRoundRect(r.x, r.y, r.width, r.height, 12, 12);
+		AgentStyle.popup(g2d, r);
 
 		g2d.setFont(theme.small);
 		g2d.setColor(SECONDARY_TEXT);
@@ -3130,14 +3056,14 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			if (selected) {
 				g2d.setColor(BUTTON_HOVER);
 				g2d.fillRoundRect(row.x, row.y + 1, row.width, row.height - 2, 8, 8);
-				g2d.setColor(Neu.neuColor);
+				g2d.setColor(NeuUI.accent());
 				g2d.fillRoundRect(row.x, row.y + 6, 3, row.height - 12, 3, 3);
 			}
 			int baseline = row.y + (row.height + body.getAscent()) / 2 - 2;
 			int tx = row.x + 12;
 			if (s.command() != null) {
 				g2d.setFont(theme.bold);
-				g2d.setColor(TYPING_INDICATOR);
+				g2d.setColor(AgentStyle.ACCENT_TEXT);
 				String name = "/" + s.command().name;
 				g2d.drawString(name, tx, baseline);
 				tx += Math.max(80, g2d.getFontMetrics().stringWidth(name) + 16);
@@ -3172,7 +3098,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int railH = rows * SUGGESTION_ROW_HEIGHT;
 			int thumbH = Math.max(16, railH * rows / suggestions.size());
 			int thumbY = railY + (railH - thumbH) * suggestionScroll / Math.max(1, suggestions.size() - rows);
-			g2d.setColor(BUTTON_HOVER);
+			g2d.setColor(AgentStyle.BORDER);
 			g2d.fillRoundRect(r.x + r.width - 6, thumbY, 3, thumbH, 3, 3);
 		}
 
@@ -3227,9 +3153,11 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int x = composerRect.x + (composerRect.width - w) / 2;
 		int y = view.area.y + view.area.height - h;
 		int alpha = (int) Math.min(255, remaining / 2);
-		g2d.setColor(new Color(0x21, 0x26, 0x2D, alpha));
+		g2d.setColor(NeuUI.withAlpha(NeuUI.PANEL, alpha / 255f));
 		g2d.fillRoundRect(x, y, w, h, h, h);
-		g2d.setColor(new Color(TEXT_COLOR.getRed(), TEXT_COLOR.getGreen(), TEXT_COLOR.getBlue(), alpha));
+		g2d.setColor(NeuUI.withAlpha(AgentStyle.ACCENT_BORDER, alpha / 255f));
+		g2d.drawRoundRect(x, y, w, h, h, h);
+		g2d.setColor(NeuUI.withAlpha(TEXT_COLOR, alpha / 255f));
 		g2d.drawString(text, x + 12, y + (h + fm.getAscent()) / 2 - 1);
 	}
 

@@ -25,11 +25,18 @@ import com.loom.agent.stats.AgentStats.Limit;
 public final class ProviderLimits {
 	private ProviderLimits() {}
 
+	public enum Issue {
+		NO_PLAN("No plan limits available"), FAILED("Refresh failed");
+
+		public final String message;
+		Issue(String message) { this.message = message; }
+	}
+
 	/** Return failures by profile. Keep the last saved readings if an account is offline. */
-	public static CompletableFuture<Map<String, String>> refresh(List<String> claudeDirs) {
+	public static CompletableFuture<Map<String, Issue>> refresh(List<String> claudeDirs) {
 		return CompletableFuture.supplyAsync(() -> {
-			var errors = new java.util.concurrent.ConcurrentHashMap<String, String>();
-			try (var pool = Executors.newFixedThreadPool(4, Thread.ofVirtual().factory())) {
+			var errors = new java.util.concurrent.ConcurrentHashMap<String, Issue>();
+			try (var pool = Executors.newFixedThreadPool(4, Thread.ofPlatform().daemon().name("neu-quota-", 0).factory())) {
 				pool.execute(() -> check("Codex", null, errors));
 				var profiles = new LinkedHashMap<String, String>();
 				profiles.put("default", "");
@@ -40,17 +47,18 @@ public final class ProviderLimits {
 		});
 	}
 
-	private static void check(String key, String dir, Map<String, String> errors) {
+	private static void check(String key, String dir, Map<String, Issue> errors) {
 		boolean codex = dir == null;
 		try {
 			var response = request(codex, dir);
 			long now = Instant.now().getEpochSecond();
 			var limits = codex ? codex(response, now) : claude(response, key, now);
 			if (!limits.isEmpty()) AgentStats.replaceLimits(limits);
-			else errors.put(key, "No plan limits available");
+			else errors.put(key, !codex && !response.optBoolean("rate_limits_available", true)
+					? Issue.NO_PLAN : Issue.FAILED);
 		} catch (Exception e) {
 			// Raw CLI errors may contain account details. Never log them or store them in statistics.
-			errors.put(key, "Refresh failed");
+			errors.put(key, Issue.FAILED);
 		}
 	}
 

@@ -249,8 +249,12 @@ public final class AIChatDisplayTest {
 		listener.onToolCall(AgentTodos.TOOL, update.toString());
 		listener.onToolResult(AgentTodos.TOOL, false, todos.update(update).text());
 		check(chat.getMessages().size() == 1, "checklist updates stay out of the transcript");
-		render(chat, null);
+		BufferedImage folded = render(chat, null);
 		Rectangle bar = new Rectangle(conversation.checklist.bounds);
+		Rectangle user = boxBounds(((List<?>) get(chat, "frameBoxes")).getFirst());
+		checkBlackPadding(folded, user, "submitted message");
+		checkBlackPadding(folded, bar, "collapsed checklist");
+		checkBlackPadding(folded, composer, "composer");
 		check(conversation.checklist.summary(true).equals("Connect resize node"), "collapsed bar names the current task");
 		check(bar.height > 0 && bar.height < 50 && view.area.height < originalHeight, "collapsed by default");
 		check(bar.y >= view.area.getMaxY() && bar.getMaxY() < composer.y, "bar between history and input");
@@ -258,8 +262,11 @@ public final class AIChatDisplayTest {
 		chat.onMouseDown(new Vector2D(chat.bounds.getX() + bar.getCenterX(), chat.bounds.getY() + bar.getCenterY()),
 				ButtonType.LEFT);
 		Display.setHovered(null);
-		render(chat, null);
+		BufferedImage open = render(chat, null);
 		Rectangle expanded = new Rectangle(conversation.checklist.bounds);
+		checkBlackPadding(open, expanded, "expanded checklist");
+		check(open.getRGB(expanded.x + expanded.width / 4, expanded.y + 32) == NeuUI.accent().getRGB(),
+				"active checklist progress uses the Neu accent");
 		check(conversation.checklist.summary(true).equals("2 of 5 tasks complete"), "expanded header counts completed tasks");
 		check(expanded.height > bar.height + 20 * items.length(), "click reveals all rows");
 		check(composer.equals(get(chat, "composerRect")), "expansion leaves the input pinned");
@@ -385,10 +392,11 @@ public final class AIChatDisplayTest {
 		check(log.transcript.messages.get(3).toolResult.text().contains("connected"), "parallel calls paired by id");
 		check(log.transcript.messages.get(4).toolInput.contains(" end"), "unabridged child input");
 		check(other.subagent.transcript.messages.size() == 2, "siblings isolated");
-		render(chat, null);
+		BufferedImage folded = render(chat, null);
 		List<?> boxes = (List<?>) get(chat, "frameBoxes");
 		check(boxes.size() == 3, "children start folded");
 		Rectangle header = boxBounds(boxes.get(1));
+		checkBlackPadding(folded, header, "subagent header");
 		clickHit(chat, "subagent-access");
 		render(chat, null);
 		check(log.showingAccess && log.toolCount == 3, "card shows the granted count independent of call count");
@@ -396,9 +404,10 @@ public final class AIChatDisplayTest {
 		check(shown.contains("get_graph") && shown.contains("comfyui_nodes") && !shown.contains("comfyui_run"),
 				"access includes unused grants and excludes denied tools");
 		clickHit(chat, "subagent-access");
-		render(chat, null);
+		BufferedImage expanded = render(chat, null);
 		boxes = (List<?>) get(chat, "frameBoxes");
 		check(boxes.size() == 7 && boxBounds(boxes.get(2)).x > header.x, "indented child rows with folded tool group");
+		checkBlackPadding(expanded, boxBounds(boxes.get(2)), "nested task message");
 		clickHit(chat, "group");
 		render(chat, null);
 		boxes = (List<?>) get(chat, "frameBoxes");
@@ -787,7 +796,13 @@ public final class AIChatDisplayTest {
 		return (Rectangle) method.invoke(box);
 	}
 
-	private static void render(AIChatDisplay chat, String file) throws Exception {
+	private static void checkBlackPadding(BufferedImage image, Rectangle row, String label) {
+		// In the top padding, inside these right-aligned messages and clear of the Stop button.
+		check(image.getRGB(row.x + row.width - 72, row.y + 4) == java.awt.Color.BLACK.getRGB(),
+				label + " has a pure black background");
+	}
+
+	private static BufferedImage render(AIChatDisplay chat, String file) throws Exception {
 		BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
 		Graphics2D g = image.createGraphics();
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -798,6 +813,7 @@ public final class AIChatDisplayTest {
 		if (file != null) {
 			ImageIO.write(image, "png", new File(file));
 		}
+		return image;
 	}
 
 	private static void type(GraphicsPanel panel, AIChatDisplay chat, String text) {

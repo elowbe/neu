@@ -41,9 +41,8 @@ final class ToolDetails {
 	private static final int MAX_EXPANDED_TEXT = 1024;
 	private static final int MAX_INLINE_CHARS = 32 * 1024 * 1024;
 	private static final int MAX_JSON_DEPTH = 96;
-	private static final Color BORDER = new Color(0x252529), HOVER = new Color(0x101013);
-	private static final Color KEY = new Color(0xDEDEE5), STRING = new Color(0xA2D9BD);
-	private static final Color NUMBER = new Color(0xA6CAFF), BOOL = new Color(0xC8B0FA);
+	private static final Color BORDER = AgentStyle.BORDER, HOVER = NeuUI.HOVER;
+	private static final Color KEY = NeuUI.TEXT;
 	private static final Pattern ENCODED = Pattern.compile("[A-Za-z0-9+/=_-]++");
 	private static final Pattern REF = Pattern.compile("\\[(\\$r\\d+\\.[\\w.-]+)\\]|(?m)^(\\$r\\d+\\.[\\w.-]+) from ");
 	private static final Pattern FILE = Pattern.compile(
@@ -366,10 +365,7 @@ final class ToolDetails {
 		try {
 			g.clipRect(x, y, width, height);
 			Rectangle clip = g.getClipBounds();
-			g.setColor(Color.BLACK);
-			g.fillRoundRect(x, y, width, height, 16, 16);
-			g.setColor(BORDER);
-			g.drawRoundRect(x, y, width - 1, height - 1, 16, 16);
+			AgentStyle.card(g, new Rectangle(x, y, width, height), false);
 			for (int i = 0; i < rows.size(); i++) {
 				Row row = rows.get(i);
 				int top = y + row.y, cy = top + row.height / 2;
@@ -423,7 +419,7 @@ final class ToolDetails {
 					label(g, key, left + 20, cy);
 					int tx = left + 32 + fm.stringWidth(key);
 					g.setColor(item.count() >= 0 || item.value == JSONObject.NULL ? NeuUI.MUTED
-							: item.value instanceof Number ? NUMBER : item.value instanceof Boolean ? BOOL : STRING);
+							: item.value instanceof String ? ChatMarkdown.CODE_TEXT : AgentStyle.ACCENT_TEXT);
 					boolean copy = hot && !(item.value instanceof List<?>);
 					label(g, fit(fm, row.text, right - tx - (copy ? 26 : 0)), tx, cy);
 					if (copy) hits.add(new Hit(copyIcon(g, right, cy, mx, my), COPY_VALUE, id, owner));

@@ -30,6 +30,7 @@ import com.loom.agent.stats.AgentStats.Snapshot;
 import com.loom.agent.stats.AgentStats.Source;
 import com.loom.agent.stats.CliUsage;
 import com.loom.agent.stats.ProviderLimits;
+import com.loom.agent.stats.ProviderLimits.Issue;
 import com.neoloom.gui.SettingsDisplay.PageInfo;
 import com.neoloom.mcp.ClaudeConfigProfile;
 import com.neoloom.mcp.CustomAgentTool;
@@ -43,14 +44,14 @@ final class AgentStatisticsPage implements SettingsDisplay.SettingsPage {
 	private static final Color CODEX = new Color(0xCCCCD2);
 	@FunctionalInterface
 	interface QuotaLookup {
-		CompletableFuture<Map<String, String>> refresh(List<String> dirs);
+		CompletableFuture<Map<String, Issue>> refresh(List<String> dirs);
 	}
 
 	private final IntFunction<CompletableFuture<Snapshot>> loader;
 	private final QuotaLookup query;
 	private final List<String> configDirs;
-	private CompletableFuture<Map<String, String>> refreshing;
-	private Map<String, String> issues = Map.of();
+	private CompletableFuture<Map<String, Issue>> refreshing;
+	private Map<String, Issue> issues = Map.of();
 	private long nextQuery;
 	private final Map<String, String> profiles = new LinkedHashMap<>();
 	private final List<Rectangle> ranges = new ArrayList<>();
@@ -90,13 +91,12 @@ final class AgentStatisticsPage implements SettingsDisplay.SettingsPage {
 				"Local token usage, estimated API costs, MCP servers, agent tools and provider limits.");
 	}
 
-	private void load() {
-		long now = System.currentTimeMillis();
+	void load(long now) {
 		if (showLimits && refreshing != null && refreshing.isDone()) {
 			try {
 				issues = refreshing.join();
 			} catch (CompletionException e) {
-				issues = Map.of("Codex", "Refresh failed", "default", "Refresh failed");
+				issues = Map.of("Codex", Issue.FAILED, "default", Issue.FAILED);
 			}
 			refreshing = null;
 			pending = null;
@@ -157,7 +157,7 @@ final class AgentStatisticsPage implements SettingsDisplay.SettingsPage {
 	}
 
 	@Override public void draw(SettingsDisplay ui, Graphics2D g, Rectangle area) {
-		load();
+		load(System.currentTimeMillis());
 		int x = area.x, y = area.y, w = area.width;
 		text(g, "AI statistics", x, y + 21, 155, titleFont(), TEXT);
 		usage.setBounds(x + 155, y, 85, 31);
@@ -276,14 +276,15 @@ final class AgentStatisticsPage implements SettingsDisplay.SettingsPage {
 			Color color = codex ? CODEX : CLAUDE;
 			text(g, provider, x, y + 16, 160, titleFont(), color);
 			var windows = data.limits().stream().filter(l -> provider.equals(l.provider()) && profiles.containsKey(l.profile()))
+					.filter(l -> codex || issues.get(l.profile()) != Issue.NO_PLAN)
 					.sorted(Comparator.comparingInt(l -> switch (l.window()) {
 					case "Session" -> 0;
 					case "Weekly" -> 1;
 					default -> 2;
 					})).collect(Collectors.groupingBy(Limit::window, LinkedHashMap::new, Collectors.toList()));
-			String problem = codex ? issues.getOrDefault("Codex", "") : claudeIssues();
+			String problem = codex ? (issues.containsKey("Codex") ? issues.get("Codex").message : "") : claudeIssues();
 			if (!problem.isEmpty() && !windows.isEmpty())
-				text(g, problem + " · Last readings shown", x + 110, y + 15, w - 110, smallFont(), WARNING);
+				text(g, problem, x + 110, y + 15, w - 110, smallFont(), WARNING);
 			y += 29;
 			if (windows.isEmpty()) {
 				String hint = codex ? "Check your Codex login." : "Check Claude Code logins and update the CLI.";
@@ -304,7 +305,8 @@ final class AgentStatisticsPage implements SettingsDisplay.SettingsPage {
 				for (int i = 0; i < rows.size(); i++) {
 					var l = rows.get(i);
 					String label = profiles.get(l.profile());
-					bar(g, x + 174 + i % 2 * step, y + 10 + i / 2 * 56, step - 6, l, label, color, now);
+					boolean cached = issues.containsKey(codex ? "Codex" : l.profile());
+					bar(g, x + 174 + i % 2 * step, y + 10 + i / 2 * 56, step - 6, l, label, color, now, cached);
 				}
 				y += height + 9;
 			}
@@ -318,11 +320,11 @@ final class AgentStatisticsPage implements SettingsDisplay.SettingsPage {
 		var problems = new ArrayList<String>();
 		for (var profile : profiles.entrySet()) {
 			String id = profile.getKey();
-			if (!issues.containsKey(id)) continue;
+			var issue = issues.get(id);
+			if (issue == null) continue;
 			// Users with named profiles may have no default login.
-			if ("default".equals(id) && profiles.size() > 1
-					&& data.limits().stream().noneMatch(l -> l.provider().equals("Claude") && l.profile().equals(id))) continue;
-			problems.add(profile.getValue() + " · " + issues.get(id));
+			if ("default".equals(id) && profiles.size() > 1 && issue == Issue.NO_PLAN) continue;
+			problems.add(profile.getValue() + " · " + issue.message);
 		}
 		return String.join("   ", problems);
 	}
@@ -331,7 +333,7 @@ final class AgentStatisticsPage implements SettingsDisplay.SettingsPage {
 		return l.reset() > 0 ? l.reset() > now : now - l.observed() < 86400;
 	}
 
-	private static void bar(Graphics2D g, int x, int y, int w, Limit l, String label, Color color, long now) {
+	private static void bar(Graphics2D g, int x, int y, int w, Limit l, String label, Color color, long now, boolean cached) {
 		boolean active = current(l, now);
 		g.setColor(SURFACE_BORDER);
 		g.fillRoundRect(x, y, w, 31, 10, 10);
@@ -343,8 +345,11 @@ final class AgentStatisticsPage implements SettingsDisplay.SettingsPage {
 		text(g, label, x + 9, y + 20, w - 112, buttonFont(), TEXT);
 		right(g, value, x + w - 9, y + 20, 98, active ? TEXT : MUTED);
 		String reset = !active ? "Awaiting update" : l.reset() <= 0 ? "No reset time" : "Resets in " + duration(l.reset() - now);
-		text(g, reset, x, y + 47, w - 94, smallFont(), MUTED);
-		right(g, duration(now - l.observed()) + " ago", x + w, y + 47, 92, MUTED);
+		String age = duration(now - l.observed()) + " ago";
+		if (cached) age = "Cached " + age;
+		int ageWidth = g.getFontMetrics(smallFont()).stringWidth(age);
+		text(g, reset, x, y + 47, w - ageWidth - 6, smallFont(), MUTED);
+		right(g, age, x + w, y + 47, ageWidth, cached ? WARNING : MUTED);
 	}
 
 	private static String duration(long seconds) {
