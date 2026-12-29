@@ -16,10 +16,13 @@ import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.jinteractive.gui.CanvasDisplay;
+import com.jinteractive.gui.Display;
 import com.jinteractive.main.AppDirs;
 import com.jinteractive.main.GraphicsPanel;
 import com.loom.ProjectResources;
 import com.loom.graph.nodes.UiCameraNode;
+import com.loom.graph.nodes.UiCanvasNode;
 import com.neoloom.main.AgentGuidance;
 import com.neoloom.main.MagicHand;
 import com.neoloom.main.NeuFiles;
@@ -126,15 +129,17 @@ public final class ProjectResourceAgentTest {
 		String details = call(client, "describe_node_type", new JSONObject().put("type", "UiCanvas"));
 		check(details.contains(CanvasExamples.PROJECT_CANVAS.trim()), "Canvas project guidance");
 		String examples = call(client, "magichand_reference", new JSONObject().put("query", "gpu canvas game"));
-		check(examples.contains("write_resource") && examples.contains("connect @source \"output\" @canvas \"script\"")
+		String pipeline = "gpu.pipelinedReadback = true";
+		check(examples.contains(pipeline) && examples.contains("write_resource") && examples.contains("connect @source \"output\" @canvas \"script\"")
 				&& !examples.contains("set @canvas \"script\""), "Canvas examples should use res/");
 		String driving = call(client, "magichand_reference", new JSONObject().put("query", "driving"));
-		check(driving.contains("canvas_example=\"driving\"") && driving.contains("models/car.json")
+		check(driving.contains(pipeline) && driving.contains("canvas_example=\"driving\"") && driving.contains("models/car.json")
 				&& !driving.contains("def ribbon("), "Expected a file inventory without the driving source");
-		for (String name : List.of("driving", "petals", "studio", "cube", "meteors", "life", "lens", "pbr")) {
+		for (String name : CanvasExamples.names()) {
 			String file = "canvas/" + name + ".groovy";
 			call(client, "write_resource", new JSONObject().put("path", "res/" + file).put("canvas_example", name));
-			check(Files.readString(res.resolve(file)).contains("void render(Gpu gpu)"), "Starter " + name);
+			String starter = Files.readString(res.resolve(file));
+			check(starter.contains("void render(Gpu gpu)") && starter.contains(pipeline), "Starter " + name);
 		}
 		checkResourceLayout(client, res);
 		String path = "res/canvas/scene.groovy";
@@ -144,13 +149,18 @@ public final class ProjectResourceAgentTest {
 				    [track: Res.json('res/canvas/driving/tracks/club.json')])
 				@Field int x = road.centre(0)[0]
 				@Field int starts = 0
+				@Field int jumps = 0
 				void keyDown(KeyEvent e) {
 				    if (e.keyCode == KeyEvent.VK_W) starts++
 				    if (e.keyCode == KeyEvent.VK_ESCAPE) Display.setFocused(null)
 				}
 				void tick(Float delta) {
 				    if (keysDown.contains(KeyEvent.VK_W) && keysDown.contains(KeyEvent.VK_LEFT)) x--
-				    globals['playtest'] = "x=$x starts=$starts held=" + keysDown.size()
+				    if (input.pressed('south', 2)) jumps++
+				    globals['playtest'] = "x=$x starts=$starts held=" + keysDown.size() +
+				        " jumps=$jumps device=$input.activeDevice slot=$input.activeSlot" +
+				        " wheel=" + input.axis('steering', 1, 0) + " throttle=" + input.axis('rt', 2, 0) +
+				        " w=" + input.down('key:W') + " pads=" + input.controllers.size()
 				}
 				void draw(Graphics2D g) {
 				    g.color = Color.RED
@@ -160,8 +170,8 @@ public final class ProjectResourceAgentTest {
 		call(client, "write_resource", new JSONObject().put("path", path).put("content", script));
 		String wiring = CanvasExamples.PROJECT_CANVAS.substring(CanvasExamples.PROJECT_CANVAS.indexOf("win = create"));
 		call(client, "run_magichand", new JSONObject().put("script", wiring));
-		var canvas = graph.graph.getNodeList().stream().filter(n -> n instanceof com.loom.graph.nodes.UiCanvasNode)
-				.findFirst().orElseThrow();
+		var canvas = graph.graph.getNodeList().stream().filter(UiCanvasNode.class::isInstance)
+				.map(UiCanvasNode.class::cast).findFirst().orElseThrow();
 		Thread loop = UiMcpToolsTest.startLoop(panel);
 		JSONObject run = new JSONObject().put("keep_running", true).put("timeout_seconds", 4);
 		try {
@@ -181,18 +191,43 @@ public final class ProjectResourceAgentTest {
 			JSONArray invalid = new JSONArray(steps.toString());
 			invalid.getJSONObject(2).put("keys", new JSONArray().put("not-a-key"));
 			check(client.callTool("ui_playtest", play.put("steps", invalid), TIMEOUT).isError(), "Invalid key");
+			CanvasDisplay display = (CanvasDisplay) canvas.getUIOutput();
+			Display.setFocused(null);
 			var result = client.callTool("ui_playtest", play.put("steps", steps), TIMEOUT);
+			check(Display.getFocused() == null, "Playtest took focus");
 			check(!result.isError() && result.images().size() == 4 && result.text().contains("x=-")
+					&& result.text().contains("w=true")
 					&& result.text().contains("starts=1 held=2") && result.text().contains("starts=1 held=0")
 					&& !result.images().get(1).equals(result.images().get(2)), result.text());
 			call(client, "ui_playtest", play.put("steps", new JSONArray().put(steps.get(0))).put("screenshots", false));
 			Thread.sleep(150);
 			check(graph.graph.globalStorage.get("playtest").toString().contains("starts=2 held=0"), "Stuck key");
-			play.put("steps", new JSONArray("[{keys:['w','escape'],ms:400}]"));
-			var lost = client.callTool("ui_playtest", play, TIMEOUT);
-			check(lost.isError() && lost.text().contains("focus"), lost.text());
+			JSONArray pads = new JSONArray("""
+					[{"keys":[],"ms":200,"controllers":[{"slot":1,"type":"wheel","axes":{"steering":-0.75}},
+					   {"slot":2,"buttons":["south"],"axes":{"rt":0.4}}]},
+					 {"keys":["left"],"ms":160,"controllers":[{"slot":2,"buttons":["south"],"axes":{"rt":0.4}}]},
+					 {"keys":[],"ms":160,"controllers":[]}]
+					""");
+			JSONArray bad = new JSONArray(pads.toString());
+			bad.getJSONObject(2).getJSONArray("controllers").put(new JSONObject("{slot:1,axes:{throttle:-1}}"));
+			check(client.callTool("ui_playtest", play.put("steps", bad), TIMEOUT).isError(), "Invalid pedal");
+			String reportPads = call(client, "ui_playtest", play.put("steps", pads));
+			check(reportPads.contains("jumps=1 device=gamepad slot=2 wheel=-0.75 throttle=0.4 w=false pads=2")
+					&& reportPads.contains("jumps=1 device=keyboard slot=0 wheel=0.0 throttle=0.4 w=false pads=1")
+					&& reportPads.contains("jumps=1 device=keyboard slot=0 wheel=0.0 throttle=0.0 w=false pads=0"),
+					"Simultaneous devices, one-shot press, keyboard swap, disconnect: " + reportPads);
+			display.takeFocus();
+			check(display.isFocused(), "Expected focus before Escape");
+			play.put("steps", new JSONArray("""
+					[{"keys":["w","escape"],"ms":200,"controllers":[{"slot":2,"buttons":["south"]}]},
+					 {"keys":["w","left"],"ms":200,"controllers":[{"slot":2,"buttons":["south"]}]}]
+					"""));
+			String blurred = call(client, "ui_playtest", play);
+			check(!display.isFocused() && blurred.contains("starts=3 held=2 jumps=2")
+					&& blurred.contains("w=true pads=1"), blurred);
 			Thread.sleep(150);
-			check(graph.graph.globalStorage.get("playtest").toString().contains("starts=3 held=0"), "Lost focus stuck keys");
+			String released = graph.graph.globalStorage.get("playtest").toString();
+			check(released.contains("starts=3 held=0") && released.contains("w=false pads=0"), released);
 			call(client, "stop_graph", new JSONObject());
 			var image = new java.awt.image.BufferedImage(1800, 24, java.awt.image.BufferedImage.TYPE_INT_ARGB);
 			image.setRGB(10, 12, 0x80123456);

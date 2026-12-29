@@ -30,6 +30,19 @@ public interface AIChatCallback {
          * Called when chat is cleared
          */
         void onChatCleared();
+
+        /**
+         * Called before a new chat is undone, to bind the agent session back to the
+         * restored conversation's Claude config.
+         * @param claudeConfigDir the restored conversation's config dir, null if it never ran
+         * @throws IllegalStateException if the session cannot take that config
+         */
+        default void onChatRestored(String claudeConfigDir) {
+        }
+
+        /** Called after the panel changes the conversation outside a run, so it can be saved. */
+        default void onChatSaved() {
+        }
         
         /**
          * Called when a message is selected/copied

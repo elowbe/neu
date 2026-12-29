@@ -615,7 +615,7 @@ public final class LoomComfyUI {
         return result;
     }
 
-    private static String baseUrl() {
+    public static String baseUrl() {
         String value = COMFY_URL == null || COMFY_URL.isBlank() ? DEFAULT_COMFY_URL : COMFY_URL.trim();
         while (value.endsWith("/") && value.length() > "http://x".length()) {
             value = value.substring(0, value.length() - 1);

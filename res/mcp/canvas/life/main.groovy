@@ -5,6 +5,7 @@ import groovy.transform.Field
 @Field int cell = 4
 
 void setup(Gpu gpu){
+  gpu.pipelinedReadback = true
   sim = gpu.pingPong((int) (gpu.width / cell), (int) (gpu.height / cell))
   float[] seed = new float[sim.width * sim.height * 4]
   Random rnd = new Random()

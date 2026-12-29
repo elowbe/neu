@@ -129,16 +129,28 @@ public final class NeuMcpToolsTest {
 			check(described.text().contains("Description: ") && !described.text().contains("Performs the "),
 					"type details use the explicit node description: " + described.text());
 
+			String pipeline = "gpu.pipelinedReadback = true";
+			check(NeuMcpAgentService.SERVER_INSTRUCTIONS.contains(pipeline), "MCP canvas pipeline default");
 			for (boolean project : List.of(false, true)) {
-				String prompt = NeuMcpAgentService.systemPrompt(project, false, "localhost");
+				String prompt = NeuMcpAgentService.systemPrompt(project);
+				check(prompt.contains(pipeline) && prompt.contains("readbackDelayed"), "Canvas pipeline and overlay timing");
 				check(prompt.contains("gpu.pbr()") && prompt.contains("prefer tessellated displacement over parallax")
 						&& prompt.contains("heightTexture: heightMap, tessellation:"), "Agent prefers PBR displacement");
+				check(prompt.contains("input.pressed(") && prompt.contains("input.activeDevice")
+						&& prompt.contains("WheelFeedback.engage") && prompt.contains("feedbackEnabled && driving")
+						&& prompt.contains("canTrueForce()")
+						&& prompt.contains("WheelInput") && prompt.contains("InputAction") && prompt.contains("\"controllers\""),
+						"Missing game input and playtest instructions");
 			}
 			CallResult canvas = client.callTool("describe_node_type", new JSONObject().put("type", "UiCanvas"), timeout);
+			check(canvas.text().contains(pipeline) && canvas.text().contains("readbackDelayed")
+					&& !canvas.text().contains("synchronous drawing"), "Canvas pipeline guidance");
 			check(!canvas.isError() && canvas.text().contains("gpu.art(") && canvas.text().contains("gpu.sprites(")
 					&& canvas.text().contains("gpu.lit(") && canvas.text().contains("gpu.pbr()")
 					&& canvas.text().contains("pbr.render {") && canvas.text().contains("Prefer tessellation"), "Canvas drawing helpers are visible to agents");
-			for (String[] lookup : new String[][] { { "gpu illustrated sprites", "gpu.sprites(" },
+			for (String[] lookup : new String[][] { { "controller input nodes", "create InputAction" },
+					{ "TRUEFORCE", "input.wheelFeedback(" }, { "force feedback", "create WheelFeedback" },
+					{ "logitech pedals", "input.axis(" }, { "gpu illustrated sprites", "gpu.sprites(" },
 					{ "gpu lit studio", "gpu.lit(" }, { "gpu pbr", "gpu.pbr()" } }) {
 				CallResult example = client.callTool("magichand_reference", new JSONObject().put("query", lookup[0]), timeout);
 				check(!example.isError() && example.text().contains(lookup[1]), "Canvas reference lookup for " + lookup[0]);
@@ -148,7 +160,7 @@ public final class NeuMcpToolsTest {
 				String text = client.callTool("magichand_reference", new JSONObject().put("query", query), timeout).text();
 				String first = text.substring(text.indexOf("=== Examples"));
 				first = first.substring(0, Math.max(first.indexOf("\n----\n"), 0));
-				check(first.contains("gpu.pbr()") && first.contains("heightTexture: flutes, tessellation:"),
+				check(first.contains(pipeline) && first.contains("gpu.pbr()") && first.contains("heightTexture: flutes, tessellation:"),
 						"PBR with tessellation is the first 3D example for '" + query + "'");
 			}
 

@@ -11,6 +11,7 @@
 @Field Material floor, hero, neon, panel
 
 void setup(Gpu gpu){
+    gpu.pipelinedReadback = true
     pbr = gpu.pbr()
     pbr.environment("sky")
     sun = pbr.sun()

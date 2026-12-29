@@ -98,13 +98,7 @@ final class TextureCache {
 	TextureRef get(Image img, ImageObserver observer) {
 		if (img instanceof BufferedImage) {
 			BufferedImage bi = (BufferedImage) img;
-			Entry e = entries.get(bi);
-			if (e == null) {
-				e = new Entry(bi);
-				entries.put(bi, e);
-				all.add(e);
-			}
-			return sync(e, bi);
+			return sync(entry(bi), bi, false);
 		}
 		if (img instanceof VolatileImage) {
 			return transientTexture(((VolatileImage) img).getSnapshot());
@@ -117,12 +111,7 @@ final class TextureCache {
 		if (w == 0 || h == 0) {
 			return null;
 		}
-		Entry e = entries.get(img);
-		if (e == null) {
-			e = new Entry(img);
-			entries.put(img, e);
-			all.add(e);
-		}
+		Entry e = entry(img);
 		if (e.converted == null || e.converted.getWidth() != w || e.converted.getHeight() != h) {
 			e.converted = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB_PRE);
 			e.dirty = true;
@@ -137,10 +126,25 @@ final class TextureCache {
 			}
 			g.dispose();
 		}
-		return sync(e, e.converted);
+		return sync(e, e.converted, false);
 	}
 
-	private TextureRef sync(Entry e, BufferedImage bi) {
+	private Entry entry(Image image) {
+		Entry e = entries.get(image);
+		if (e == null) {
+			e = new Entry(image);
+			entries.put(image, e);
+			all.add(e);
+		}
+		return e;
+	}
+
+	/** A new frame always needs an upload. Its full-image hash would be discarded. */
+	TextureRef frame(BufferedImage bi) {
+		return sync(entry(bi), bi, true);
+	}
+
+	private TextureRef sync(Entry e, BufferedImage bi, boolean stream) {
 		e.usedFrame = frame;
 		int w = bi.getWidth(), h = bi.getHeight();
 		if (w <= 0 || h <= 0) {
@@ -158,11 +162,11 @@ final class TextureCache {
 			return transientTexture(small);
 		}
 		TextureRef t = e.texture;
-		long hash = contentHash(bi);
-		if (t != null && !e.dirty && t.width == w && t.height == h && hash == e.hash) {
+		long hash = stream ? 0 : contentHash(bi);
+		if (!stream && t != null && !e.dirty && t.width == w && t.height == h && hash == e.hash) {
 			return t;
 		}
-		e.dirty = false;
+		e.dirty = stream; // A later ordinary draw needs to establish a fresh hash.
 		e.hash = hash;
 		int kind = kindOf(bi);
 		boolean reuse = t != null && t.width == w && t.height == h && e.kind == kind && e.uploadedFrame != frame
@@ -175,7 +179,14 @@ final class TextureCache {
 			e.texture = t;
 			e.kind = kind;
 		}
-		upload(t, bi, kind);
+		WritableRaster raster = bi.getRaster();
+		if (stream && kind == KIND_INT && raster.getSampleModelTranslateX() == 0
+				&& raster.getSampleModelTranslateY() == 0 && raster.getDataBuffer().getOffset() == 0
+				&& ((SinglePixelPackedSampleModel) raster.getSampleModel()).getScanlineStride() == w) {
+			dl.addFrame(t, ((DataBufferInt) raster.getDataBuffer()).getData());
+		} else {
+			upload(t, bi, kind);
+		}
 		e.uploadedFrame = frame;
 		return t;
 	}

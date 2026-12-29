@@ -2065,6 +2065,15 @@ public final class VulkanGraphics2D extends JGraphics2D {
 	// ==================================================================
 
 	@Override
+	public void drawFrame(BufferedImage frame, int x, int y, int width, int height) {
+		if (clipEmpty() || width == 0 || height == 0)
+			return;
+		TextureRef texture = rec.textures.frame(frame);
+		if (texture != null)
+			texturedQuad(texture, x, y, x + width, y + height, 0, 0, 1, 1);
+	}
+
+	@Override
 	public boolean drawImage(Image img, int x, int y, ImageObserver observer) {
 		if (img == null) {
 			return true;

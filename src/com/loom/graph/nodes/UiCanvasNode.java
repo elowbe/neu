@@ -14,15 +14,19 @@ import java.util.concurrent.ConcurrentHashMap;
 import com.jinteractive.gui.Box;
 import com.jinteractive.gui.Canvas;
 import com.jinteractive.gui.CanvasDisplay;
+import com.jinteractive.input.GameInput;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.math.Vector2D;
+import com.jinteractive.render.JGraphics2D;
 import com.loom.gpu.CanvasGpuRenderer;
 import com.loom.graph.Attribute;
 import com.loom.graph.BaseUINode;
 import com.loom.graph.Graph;
 import com.loom.graph.IOState;
+import com.loom.gui.AppWindowDisplay;
 import com.loom.gui.LoomUiTheme;
 
+import groovy.lang.Closure;
 import groovy.lang.GroovyShell;
 import groovy.lang.Script;
 
@@ -40,17 +44,19 @@ import groovy.lang.Script;
 public class UiCanvasNode extends BaseUINode {
     {
         nodeDescription = "Real-time canvas for games, 3D renderers, simulations and custom interactive UI, driven by a Groovy script. "
-                + "Define render(Gpu gpu) (and setup(Gpu gpu) for one-time work) to draw every frame with GPU shaders "
+                + "For real-time rendering set gpu.pipelinedReadback = true in setup(Gpu gpu) and draw each frame in render(Gpu gpu) "
                 + "(OpenGL 4.0 / GLSL 400: fullscreen fragment shaders, meshes, 3D models from .glb/.gltf/.obj/.stl files, "
                 + "instancing, textures, render targets, "
                 + "ping-pong simulations, and gpu.pbr(): physically based rendering with metallic-roughness materials, "
                 + "sun/point/spot lights, soft shadows, HDR environment lighting, bloom and tone mapping). Prefer PBR for 3D "
                 + "and tessellation for height-mapped relief. The GPU frame is the background and draw(Graphics2D g2d) paints a 2D overlay "
-                + "(HUD, text) on top. tick(delta) updates state each frame; mouseX/mouseY, mouseDX/mouseDY, keysDown and buttonsDown give input. "
+                + "(HUD, text) on top. tick(delta) updates state each frame. Use input for keyboard, gamepads, joysticks, steering wheels "
+                + "and pedals, plus mouseX/mouseY, mouseDX/mouseDY, keysDown and buttonsDown. "
                 + "mouse-capture (off, click, script) captures the pointer for first-person controls: the cursor is hidden only "
                 + "while the canvas holds the capture, movement arrives as mouseDX/mouseDY without stopping at the screen edge, "
                 + "and Escape releases it (showing the cursor again). "
                 + "As the only content of a UiWindow (fill-canvas) the canvas fills the window and follows resize, maximize and full screen. "
+                + "Call closeWindow() to close the containing UiWindow or quit the exported app from its main window. "
                 + "The default script value documents the full API. Callback and shader compile errors go to exception_log "
                 + "(line numbers are script lines) and GPU errors are also shown on the canvas.";
     }
@@ -151,6 +157,10 @@ public class UiCanvasNode extends BaseUINode {
 		Set<ButtonType> buttonsDown = ConcurrentHashMap.newKeySet();
 		Script script = null;
 		try {
+			// Groovy reads this once, before its first dynamic dispatch. The default
+			// 10,000 calls leaves frame callbacks unspecialized for almost three
+			// minutes at 60 Hz. Respect any explicit JVM setting.
+			System.getProperties().putIfAbsent("groovy.indy.optimize.threshold", "64");
 			GroovyShell shell = new GroovyShell();
 			script = shell.parse(IMPORTS + "\n" + (userScript == null ? "" : userScript));
 		} catch (Throwable e) {
@@ -158,6 +168,7 @@ public class UiCanvasNode extends BaseUINode {
 		}
 		if (script != null) {
 			script.setProperty("globals", getGraph().globalStorage);
+			script.setProperty("input", GameInput.EMPTY);
 			script.setProperty("keysDown", Collections.unmodifiableSet(keysDown));
 			script.setProperty("buttonsDown", Collections.unmodifiableSet(buttonsDown));
 			script.setProperty("mouseX", 0f);
@@ -177,6 +188,14 @@ public class UiCanvasNode extends BaseUINode {
 		// this run did not start: carry its res/ folder (a tool's own project) to them.
 		final java.nio.file.Path resources = com.loom.ProjectResources.scopedRoot();
 		final boolean hasTick = defines(script, "tick"), hasDraw = defines(script, "draw");
+		final Runnable destroyScript = defines(script, "destroy") ? () -> {
+			try {
+				com.loom.ProjectResources.runWithRoot(resources,
+						() -> compiledScript.invokeMethod("destroy", new Object[0]));
+			} catch (Throwable t) {
+				logException("destroy", t);
+			}
+		} : null;
 		// GPU hooks must take the Gpu, so unrelated helpers named setup()/render(g2d) are left alone.
 		final boolean hasSetup = definesGpuHook(script, "setup"), hasRender = definesGpuHook(script, "render");
 		final CanvasGpuRenderer gpu = hasSetup || hasRender ? new CanvasGpuRenderer(
@@ -184,6 +203,7 @@ public class UiCanvasNode extends BaseUINode {
 						() -> compiledScript.invokeMethod("setup", new Object[] { g })) : null,
 				hasRender ? g -> com.loom.ProjectResources.runWithRoot(resources,
 						() -> compiledScript.invokeMethod("render", new Object[] { g })) : null,
+				destroyScript,
 				warning -> logException("gpu", new IllegalStateException(warning))) : null;
 
 		CanvasDisplay display = new CanvasDisplay(getGraphicsPanel(), getCamera(), new Box(0, 0, w, h)) {
@@ -203,6 +223,17 @@ public class UiCanvasNode extends BaseUINode {
 				graphics.drawRoundRect(0, 0, bounds.getWidth() - 1, bounds.getHeight() - 1, 12, 12);
 			}
 		};
+		if (script != null) {
+			script.setProperty("closeWindow", new Closure<Void>(script) {
+				public Void doCall() {
+					AppWindowDisplay window = AppWindowDisplay.of(display);
+					if (window != null) {
+						window.requestClose();
+					}
+					return null;
+				}
+			});
+		}
 		Object captureValue = getAttribute("mouse-capture").getValue();
 		display.mouseCapture = CanvasDisplay.MouseCapture.parse(captureValue, CanvasDisplay.MouseCapture.OFF);
 		if (CanvasDisplay.MouseCapture.parse(captureValue, null) == null && captureValue != null
@@ -214,8 +245,13 @@ public class UiCanvasNode extends BaseUINode {
 		display.canvas = new Canvas() {
 			private volatile float mouseX, mouseY;
 
+			// A timed-out canvas can still paint its last frame after its script has been destroyed.
+			private boolean scriptActive() {
+				return compiledScript != null && (gpu == null || !gpu.isClosed());
+			}
+
 			private void setUiSizeProps() {
-				if (compiledScript == null || display.bounds == null)
+				if (!scriptActive() || display.bounds == null)
 					return;
 				try {
 					Vector2D mouse = display.getCamera() == null ? null : display.getCamera().getWorldMouse();
@@ -230,8 +266,9 @@ public class UiCanvasNode extends BaseUINode {
 				setProperty("uiWidth", display.bounds.getWidth());
 				setProperty("uiHeight", display.bounds.getHeight());
 				setProperty("uiDisplay", display);
-				setProperty("uiWindow", com.loom.gui.AppWindowDisplay.of(display));
+				setProperty("uiWindow", AppWindowDisplay.of(display));
 				setProperty("globals", UiCanvasNode.this.getGraph().globalStorage);
+				setProperty("input", display.getInput());
 				setProperty("mouseX", mouseX);
 				setProperty("mouseY", mouseY);
 				setProperty("mouseDX", display.getPointerDeltaX());
@@ -249,14 +286,9 @@ public class UiCanvasNode extends BaseUINode {
 
 			@Override
 			public void tick(Float delta) {
-				if (!display.isFocused() && !keysDown.isEmpty()) {
-					// Keys released while another display had focus never reach the canvas.
-					keysDown.clear();
-				}
-				if (compiledScript == null)
-					return;
+				if (!display.acceptsInput() && !display.getInputSource().isPlaytesting()) keysDown.clear();
 				setUiSizeProps();
-				if (!hasTick)
+				if (!hasTick || !scriptActive())
 					return;
 				try {
 					com.loom.ProjectResources.runWithRoot(resources,
@@ -280,7 +312,7 @@ public class UiCanvasNode extends BaseUINode {
 					g2d.clipRect(0, 0, cw, ch);
 					if (gpu != null)
 						drawGpuFrame(g2d, cw, ch);
-					if (hasDraw) {
+					if (hasDraw && scriptActive()) {
 						Graphics2D target = g2d;
 						com.loom.ProjectResources.runWithRoot(resources,
 								() -> compiledScript.invokeMethod("draw", new Object[] { target }));
@@ -303,7 +335,7 @@ public class UiCanvasNode extends BaseUINode {
 					Object interpolation = g2d.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
 					g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
 							RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-					g2d.drawImage(frame, 0, 0, cw, ch, null);
+					JGraphics2D.of(g2d).drawFrame(frame, 0, 0, cw, ch);
 					if (interpolation != null)
 						g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, interpolation);
 				}
@@ -336,13 +368,8 @@ public class UiCanvasNode extends BaseUINode {
 			public void destroy() {
 				if (gpu != null)
 					gpu.close();
-				if (compiledScript == null || !defines(compiledScript, "destroy"))
-					return;
-				try {
-					compiledScript.invokeMethod("destroy", new Object[] {});
-				} catch (Throwable t) {
-					logException("destroy", t);
-				}
+				else if (destroyScript != null)
+					destroyScript.run();
 			}
 
 			@Override
@@ -364,6 +391,17 @@ public class UiCanvasNode extends BaseUINode {
 			}
 
 			@Override
+			public void clearKeys() {
+				keysDown.clear();
+			}
+
+			@Override
+			public void inputLost() {
+				if (!display.getInputSource().isPlaytesting()) clearKeys();
+				buttonsDown.clear();
+			}
+
+			@Override
 			public void keyDown(KeyEvent e) {
 				keysDown.add(e.getKeyCode());
 				invoke("keyDown", e);
@@ -376,7 +414,7 @@ public class UiCanvasNode extends BaseUINode {
 			}
 
 			private void invoke(String method, Object argument) {
-				if (compiledScript == null || !defines(compiledScript, method))
+				if (!scriptActive() || !defines(compiledScript, method))
 					return;
 				try {
 					compiledScript.invokeMethod(method, new Object[] { argument });
@@ -387,7 +425,6 @@ public class UiCanvasNode extends BaseUINode {
 		};
 
         setUIOutput(display);
-        getGraph().createdDisplays.add(display);
         // Keep node active while the canvas exists (similar to UiButtonNode)
         getAttribute("_sync").setValue("");
         super.execute();
@@ -398,6 +435,8 @@ public class UiCanvasNode extends BaseUINode {
                 break;
             }
         }
+        // On timeout the last canvas may stay visible after its graph stops.
+        display.getInputSource().setFeedbackBlocked(true);
         // Free the GPU context once the graph stops; the last frame stays visible.
         if (gpu != null)
             gpu.close();
@@ -412,9 +451,35 @@ public class UiCanvasNode extends BaseUINode {
 			//   mouseDX, mouseDY  : mouse movement this frame in pixels (raw and unbounded while captured)
 			//   keysDown          : Set<Integer> of held key codes, e.g. keysDown.contains(KeyEvent.VK_LEFT)
 			//   buttonsDown       : Set<ButtonType> of held mouse buttons (LEFT/RIGHT/MIDDLE, without modifiers)
+			//   input             : frozen keyboard + controller state. Read each tick on the focused canvas.
+			//     input.axis('-key:A|key:D|-dpadLeft|dpadRight|leftX|steering')  // -1 left, +1 right
+			//     input.axis('key:W|rt|throttle')   input.axis('key:SPACE|lt|brake')   // 0..1
+			//     def move = input.vector('-key:A|key:D|leftX', '-key:W|key:S|leftY')  // move.x, move.y, radial deadzone
+			//     input.down('key:SPACE|south')   input.pressed('key:R|start')   input.released('south')
+			//     Slot 0 (default) accepts any device. input.axis('leftY', 2) reads player 2, down positive.
+			//     Optional third axis argument overrides deadzone, e.g. input.axis('axis2[1,-1]', 1, 0.04).
+			//     Use [rest,full] to calibrate a pedal. Raw axis0, button0, hat0up start at 0.
+			//     Face positions south/east/west/north (A/B/X/Y), lb rb ls rs back guide start dpadUp,
+			//     leftX leftY rightX rightY lt rt, steering throttle brake clutch. Keys use key:VK_NAME or key:NAME.
+			//     input.signal(binding, slot, deadzone, threshold) gives value, down, pressed, released.
+			//     input.activeDevice and input.activeSlot select prompts. input.controllers lists connected devices.
+			//     def pad = input.controller(1)   // pad.connected(), name, type, axes, buttons, canRumble
+			//     if (input.pressed('south', 1)) pad.rumble(0.3, 0.6, 120)   // low, high, milliseconds
+			//     Use the game's driving state and player settings to refresh feedback each tick.
+			//     def feedback = globals['driving'] && globals['feedbackEnabled']
+			//     def useTrueForce = globals['useTrueForce']
+			//     if (feedback && useTrueForce && pad.canTrueForce())
+			//         input.wheelFeedback(1, [trueForce:true, spring:0.3, damper:0.1, gain:0.08, frequency:80, vibration:0.3, road:0.1])
+			//     else if (feedback && !useTrueForce && pad.canForceFeedback())
+			//         input.wheelFeedback(1, [torque:0.0, spring:0.3, damper:0.1, gain:0.08])
+			//     else input.stopWheelFeedback(1)
+			//     Torque is signed. Set invert:true for reversed output. Check pad.feedbackMode() and pad.feedbackError().
+			//     Missing controls are neutral. Pass input explicitly to Res.script helpers. input.error reports backend errors.
 			//   pointerLocked     : true while the canvas has captured the pointer
 			//   uiWindow          : the UiWindow holding this canvas (or null): uiWindow.mode = "borderless",
 			//                       uiWindow.toggleFullscreen(), uiWindow.toggleMaximized(), uiWindow.fullscreen
+			//   closeWindow()     : call from a callback to close this UiWindow in Neu or quit an exported
+			//                       app from its main window. Does nothing without a containing UiWindow.
 			// Mouse capture (first-person controls): set the node's mouse-capture to "click", or call
 			//   uiDisplay.requestPointerLock() / uiDisplay.exitPointerLock(). While captured the cursor is
 			//   hidden, mouseX/mouseY stay at the centre and mouseDX/mouseDY carry the movement; Escape
@@ -427,15 +492,23 @@ public class UiCanvasNode extends BaseUINode {
 			// Errors go to the exception_log output (unique errors, script line numbers).
 			//
 			// ---- GPU rendering (games, 3D, simulations, shader art) ---------------------------
-			// Define setup(Gpu gpu) and/or render(Gpu gpu). They run on the canvas's OpenGL thread
+			// Initialize in setup(Gpu gpu) and draw in render(Gpu gpu). They run on the canvas's OpenGL thread
 			// (OpenGL 4.0 core, GLSL 400; "#version 400 core" is added when a shader has no #version).
 			// Each frame the screen is cleared (gpu.clearColor, gpu.autoClear = false to keep it),
 			// render() draws, and the result becomes the canvas background; draw(g2d) paints on top.
 			//   gpu.width/height (pixels), gpu.aspect, gpu.time, gpu.delta, gpu.frame, gpu.mouseX/mouseY
 			//   gpu.resolutionScale (render size multiplier), gpu.opaque (false keeps shader alpha)
+			//   Set gpu.pipelinedReadback = true in setup to overlap frame transfer and rendering.
+			//   Keep input and HUD live. For labels attached to moving objects, declare @Field Gpu canvasGpu,
+			//   assign canvasGpu = gpu in setup and save camera and object positions each render.
+			//   In draw use the previous render's state when canvasGpu?.readbackDelayed is true.
+			//   Otherwise use the current render's state, including on the first frame and after resize.
 			// Illustrated 2D: bake paths, gradients or text once in setup. @Field is imported.
 			//   @Field Texture dot
-			//   void setup(Gpu gpu){ dot=gpu.art(128,128){ g -> g.color=Color.PINK; g.fillOval(2,2,124,124) } }
+			//   void setup(Gpu gpu){
+			//       gpu.pipelinedReadback = true
+			//       dot=gpu.art(128,128){ g -> g.color=Color.PINK; g.fillOval(2,2,124,124) }
+			//   }
 			//   void render(Gpu gpu){ gpu.sprite(dot,gpu.width/2,gpu.height/2,60,60,0,0.9) }
 			//   gpu.sprite(tex,centerX,centerY,width,height[,clockwiseRadians,opacity])
 			//   gpu.sprites(tex, [[x,y,w,h,angle,alpha], ...]) batches one texture per call, in painter order.
@@ -464,7 +537,10 @@ public class UiCanvasNode extends BaseUINode {
 			// ambient occlusion, contact shadows, MSAA, HDR bloom and tone mapping, all on by default; fog,
 			// depth of field and color grading on request. Meters, +Y up. Keep pbr in a @Field; settings persist.
 			//   @Field Pbr pbr
-			//   void setup(Gpu gpu){ pbr=gpu.pbr(); pbr.environment("sky"); pbr.sun([0.5,1,0.3]) }
+			//   void setup(Gpu gpu){
+			//       gpu.pipelinedReadback = true
+			//       pbr=gpu.pbr(); pbr.environment("sky"); pbr.sun([0.5,1,0.3])
+			//   }
 			//   void render(Gpu gpu){
 			//       pbr.camera(Mat4.lookAt(0,1.5,5, 0,0.5,0, 0,1,0))     // or pbr.lookAt(ex,ey,ez, tx,ty,tz)
 			//       pbr.render {                                       // collect draws, then shade them all
@@ -486,7 +562,7 @@ public class UiCanvasNode extends BaseUINode {
 			//   Use position:3 normal:3 uv:2 triangles with matching normals and UVs along shared edges.
 			//   The red channel controls displacement. White rises by heightScale in object units.
 			//   Use 1..64 segments per triangle edge. Start low on dense meshes as cost grows quadratically.
-			//   For cheaper parallax occlusion mapping, omit tessellation or set it to 0. The outline stays flat.
+			//   If parallax occlusion mapping is requested, set tessellation to 0. The outline stays flat.
 			//   Parallax heightScale uses texture-tile units (0.05 default). parallaxShadows: false skips self-shadowing.
 			//   Layers: clearcoat 0..1 + clearcoatRoughness (0.05) for car paint, lacquer, coated plastic;
 			//   sheen (color, or a number for white) + sheenRoughness (0.5) for velvet, cloth, felt.
@@ -551,6 +627,7 @@ public class UiCanvasNode extends BaseUINode {
 			// Example (animated GPU background + 2D HUD):
 			// @groovy.transform.Field Shader bg
 			// void setup(Gpu gpu) {
+			//     gpu.pipelinedReadback = true
 			//     bg = gpu.shader('''
 			//         in vec2 uv; out vec4 fragColor; uniform float uTime;
 			//         void main() { fragColor = vec4(0.5 + 0.5 * cos(uTime + uv.xyx + vec3(0, 2, 4)), 1.0); }''')
@@ -568,7 +645,9 @@ public class UiCanvasNode extends BaseUINode {
 			}
 
 			void destroy(){
-			    // Called when the canvas is destroyed.
+			    // GPU scripts run this once on the OpenGL thread at graph stop or canvas close,
+			    // after the last render and before automatic GPU cleanup. Setup may not have run.
+			    // Other scripts run this when the canvas is destroyed.
 			}
 
 			void mouseDown(ButtonType button){

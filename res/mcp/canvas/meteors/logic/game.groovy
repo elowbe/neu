@@ -1,4 +1,3 @@
-import java.awt.event.KeyEvent
 @Field float px = 0, py = 0
 @Field java.util.List<float[]> rocks = []
 @Field float spawn = 0, score = 0
@@ -6,14 +5,13 @@ import java.awt.event.KeyEvent
 @Field Random rnd = new Random()
 
 
-void tick(Float delta, keysDown, int uiWidth, int uiHeight){
+void tick(Float delta, input, int uiWidth, int uiHeight){
   if (over) {
-    if (keysDown.contains(KeyEvent.VK_SPACE)) { rocks.clear(); score = 0; over = false }
+    if (input.pressed('key:SPACE|south|start')) { rocks.clear(); score = 0; over = false }
     return
   }
   float speed = 260f * delta
-  if (keysDown.contains(KeyEvent.VK_LEFT)) px -= speed
-  if (keysDown.contains(KeyEvent.VK_RIGHT)) px += speed
+  px += (float) (speed * input.axis('-key:LEFT|key:RIGHT|-dpadLeft|dpadRight|leftX|steering'))
   px = Math.max(12f, Math.min((float) uiWidth - 12f, px))
   spawn -= delta
   if (spawn <= 0) {

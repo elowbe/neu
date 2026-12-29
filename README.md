@@ -1,94 +1,121 @@
-<img width="1920" height="1080" alt="Neu-Showcase-Cover" src="https://github.com/user-attachments/assets/9d6694ed-ae92-4527-b1c0-8cce7f24ec00" />
+
+
+https://github.com/user-attachments/assets/41f7be1b-8fec-4053-91e1-9cd6b003fd0f
 
 # Neu
 
-Neu is a desktop editor for visual programs. Connect nodes to process text, images, audio or video, run a `.neu` graph, or package it as a Java application. This repository combines the Neu editor, JInteractive UI and Loom runtime in one Maven project.
+Neu is an integrated development environment (IDE) for building programs with node graphs. Each node does one job, and the wires between nodes carry data from one step to the next.
 
-## Download and update
+For example, **Read Image → Resize Image → Write File** saves a resized copy of a picture.
 
-Open **Releases** on this repository and choose the **Latest** stable release. Download the ZIP ending in `macos-arm64` (Apple Silicon), `macos-x64` (Intel), `windows-x64` or `linux-x64`. Extract the entire ZIP into a writable folder. Open `Neu.app` on macOS, `Neu/Neu.exe` on Windows or `Neu/bin/Neu` on Linux. Each ZIP includes Java. These builds have no publisher certificate or Apple notarization, so your operating system may warn you.
+[Download Neu](https://github.com/elowbe/neu/releases/latest) · [Getting started](#getting-started) · [Build from source](#build-neu-from-source)
 
-If you have an older installation without **Help → Check for Updates**, install a release ZIP once. Desktop releases check GitHub shortly after startup and every six hours. **Stable only** is the default, even after installing a nightly ZIP. Choose **Help → Update Settings → Include Nightlies** for preview builds, or **Help → Check for Updates** to check now. Neu asks before downloading and restarting. Save all tabs and stop running graphs first. Switching back to stable waits for a newer stable build.
+## Features
 
-Extract Neu into its own folder and keep projects and data outside it. Updating replaces the entire app. Neu stops if it finds extra items at the top of the app folder. If you previously used a different data folder, choose **File → Change Neu Folder** to reuse a trusted folder. No files are migrated automatically.
+- **Visual programming** — Search hundreds of built-in nodes, run your graph, and check it for errors.
+- **Automation** — Process files, transform text and JSON, call APIs, or run a web server.
+- **Media** — Edit images, audio, and video. Apply shaders and preview 3D models.
+- **Apps and games** — Build windows with buttons, sliders, and interactive canvases. Add keyboard or [controller input](INPUT.md).
+- **Projects** — Reuse graphs as modules, manage libraries, and track changes with Git.
+- **Scripting** — Add custom logic with Python or Groovy.
+- **AI workflows** — Run [model modules](src/com/loom/modelmodules/README.md) or import a ComfyUI workflow as a node.
+- **Optional AI assistant** — Ask a local or cloud model to explain or edit your graph. Delegate tasks to subagents and track estimated costs.
+- **Agent tools** — Give the assistant access to Blender, other MCP tools, or your own graphs.
+- **Export** — Package your work as a Java application, a desktop app, or a container image.
 
-Maintainers can [set up GitHub releases](RELEASING.md) for nightly builds and manual stable releases.
+## Getting started
 
-## Build and run
+### Install Neu
 
-Install a **JDK 21** and **Maven 3.9**. The media tests also need **FFmpeg** with libx264 and **ffprobe** on `PATH`. Run these commands from the repository root. Check that `mvn -version` reports Java 21. The first build downloads dependencies from Maven Central.
+Download the ZIP for your computer from the [latest stable release](https://github.com/elowbe/neu/releases/latest). Java is included.
+
+| Computer | ZIP ending | Open after extracting |
+| --- | --- | --- |
+| Mac with Apple silicon | `macos-arm64.zip` | `Neu.app` |
+| Mac with Intel | `macos-x64.zip` | `Neu.app` |
+| Windows x64 | `windows-x64.zip` | `Neu/Neu.exe` |
+| Linux x64 | `linux-x64.zip` | `Neu/bin/Neu` |
+
+Extract the whole ZIP into its own writable folder. Keep projects outside that folder because updates replace the app.
+
+Your computer may show a security warning. The Mac build isn’t notarized, and the Windows build is unsigned.
+
+### Set up the AI assistant (optional)
+
+Neu’s AI assistant uses locally installed command-line tools for Anthropic and OpenAI models.
+
+1. Follow the [Claude Code setup guide](https://code.claude.com/docs/en/quickstart) or the [OpenAI Codex CLI setup guide](https://learn.chatgpt.com/docs/codex/cli) to install the tool and sign in.
+2. Open the **Agent** panel in Neu and choose a model from that provider.
+
+## Build Neu from source
+
+Install **JDK 21** and **Maven 3.9**, then clone the repository.
 
 ```sh
-mvn -version
-mvn clean verify
-java -jar target/neu.jar
+git clone https://github.com/elowbe/neu.git
+cd neu
 ```
 
-`verify` runs the tests and builds the desktop application. Keep `target/neu.jar` and the adjacent `target/lib/` directory together when moving it. The default build needs no sibling projects, privately installed artifacts, API keys or models. Launching the editor requires a graphical desktop.
+### Quick build without tests
 
-### Try the example
+```sh
+mvn -DskipTests package && java -jar target/neu.jar
+```
 
-1. Choose **File → Open** and select [examples/hello.neu](examples/hello.neu).
-2. Click **Run** or choose **Edit → Run**. The Text node sends `Hello from Neu` to the Console node. Look in the terminal where you launched Neu.
-3. Change the text and run it again. Use **File → Save As** to keep your own copy.
+### Full build with tests
 
-For a larger program, choose **Project → New Project**. Neu creates `project.json`, an entry graph at `src/main.neu`, `lib/` for modules, `res/` for resources and `bin/` for builds. **Project → Run Project** runs the entry graph. **Project → Build Project** creates an application. Test exported graphs with the tools and native libraries their nodes use.
+The media tests require **FFmpeg** with `libx264` and **ffprobe** on your `PATH`.
 
-## Model modules
+```sh
+mvn clean verify && java -jar target/neu.jar
+```
 
-Use **Project → Model Modules** to create, import and test a self-contained inference module, or give the agent a public GitHub link and a sample task. Each generated `.neu` file embeds the adapter and setup instructions. In projects, modules go under `src/ai/`. Try the [Iris classifier](examples/iris.neu) or see the [authoring and verification guide](src/com/loom/modelmodules/README.md) for Python setup, dependency locks, local models and headless use.
+Both builds create `target/neu.jar`. If you move the JAR, keep `target/lib/` beside it.
 
-Neu automatically sends new model code and its manifest to your selected AI model for review. Approved versions run without a click. Open **Settings → General → Code Execution** to ask first, restrict review to Neu’s built-in local model, manage remembered approvals or block model execution.
+### Build for distribution
 
-For exports, open **Build → Model Security**. Neu reviews embedded modules at build time by default. Select **Bundle dependencies** and **Bundle model weights** for offline setup on the build machine’s OS and architecture. See [exporting model apps](src/com/loom/modelmodules/README.md#exporting-model-apps) for prerequisites, approval modes and container support.
+The JDK’s `jpackage` tool bundles Neu, Java, and Neu’s libraries for your current platform. On Windows, use Git Bash.
 
-## Testing
+```sh
+mvn -DskipTests clean package
+mkdir target/input
+cp -R target/neu.jar target/lib target/input/
+jpackage --type app-image --name Neu --input target/input \
+  --main-jar neu.jar --dest target/dist --resource-dir res
+```
 
-| Command | What it checks |
-| --- | --- |
-| `mvn test` | Headless editor, UI, graph runtime, project and local HTTP tests |
-| `mvn clean verify` | Also loads the example through the packaged editor and verifies the exported graph’s output in a separate JVM |
-| `mvn -Pextended-tests clean verify` | Adds media processing, command-line integrations and Python worker tests |
+On macOS, add `--java-options "--add-exports=java.desktop/com.apple.eawt.event=ALL-UNNAMED"` to the `jpackage` command for trackpad zoom.
 
-The tests use temporary data folders and local loopback servers. The extended suite also expects a POSIX shell, Python 3, Git and curl on `PATH`. Run it as a regular user. Live model inference and third-party accounts are separate from these tests. The [System One](src/com/loom/systemone/README.md#verification) and [Marigold](src/com/loom/marigold/README.md#verification) guides cover the Python suites.
+Share `target/dist/Neu.app` on macOS or the **entire** `target/dist/Neu/` folder on Windows and Linux. You don’t need to ship `target/lib/` separately.
 
-## Configuration
+For release ZIPs with automatic updates, see the [release guide](RELEASING.md).
 
-- **App data** defaults to `~/Library/Application Support/Neu` on macOS, `%APPDATA%\Neu` on Windows and `$XDG_DATA_HOME/neu` or `~/.local/share/neu` on Linux. Set `NEU_HOME` or use `java -Dapp.dir=/absolute/path -jar target/neu.jar`. The JVM option takes precedence. To try the build separately, use an empty directory. Startup leaves files in the working directory alone.
-- **Graphics** uses Vulkan when available and falls back to Java2D. For graphics issues, try `java -Djinteractive.renderer=java2d -Dloom.gpu=false -jar target/neu.jar`. This selects Java2D for the editor and disables Loom Vulkan compute.
-- **Native libraries** are selected at build time for Apple Silicon or Intel macOS, Windows x64 and Linux x64. Build on the system where you plan to run Neu. The desktop launch was tested on Apple Silicon macOS.
-- **Optional nodes** can require external programs, credentials, Python environments or large model downloads. Configure those only when using the relevant nodes.
+## FAQ
 
-## Running graphs safely
+### Do I need to know how to code?
 
-Treat graphs and custom Groovy nodes as executable code. They can read and write files, start processes, install software and contact network services with your permissions. Review them before opening or running them. Keep credentials outside graphs and inspect project resources before sharing an export.
+You can build a complete program with the built-in nodes. Scripts are optional.
 
-HTTP server nodes bind to `127.0.0.1` by default and allow same-origin browser requests. To allow one additional origin, set `-Dneu.http.origin=https://example.org` before `-jar`. Set `-Dneu.http.bind` only when you intend to expose a listener. Generated containers bind inside the container to allow port publishing. Request bodies are limited to 16 MiB. HTTPS clients verify certificates, and creating a local certificate leaves the system trust store unchanged.
+### Can I use Neu offline?
 
-## Source layout
+Yes. The editor and local graphs work without an account or API key. Some nodes need an online service, a model download, or extra software.
 
-| Path | Contents |
-| --- | --- |
-| [src/com/neoloom](src/com/neoloom) and [src/clovis](src/clovis) | Desktop editor, projects, builds, integrations and guided tutorials |
-| [src/com/jinteractive](src/com/jinteractive) | Windowing, UI components, rendering and media |
-| [src/com/loom](src/com/loom) | Graph execution, [nodes](src/com/loom/graph/nodes), workers and compute shaders |
-| [res](res) and [benchmarks.json](benchmarks.json) | Desktop resources, examples for the assistant and benchmark definitions |
-| [test](test) | Java and Python tests and local fixtures |
+### When do I need a project?
+
+A single `.neu` file is enough to get started. Choose **Project → New Project** to keep several graphs, libraries, and resources together.
+
+### Can I share an app with someone who doesn’t have Neu?
+
+Yes. Choose **Build → Build Executable** for a single graph or **Build → Build Project** for a project. Let people know which tools or models they need to install.
+
+### Is it safe to open a graph someone sent me?
+
+Only open graphs you trust. They can read and change files, run commands, and access the network with your permissions.
+
+### How do I update Neu?
+
+Choose **Help → Check for Updates**. If you built Neu from source, pull the latest changes and rebuild.
 
 ## License
 
-The [MIT License](LICENSE) covers the Neu source code, including JInteractive and the Loom runtime. It permits commercial use, modification, redistribution and sale, including in closed-source products. Elowbe Software LLC retains copyright in its original work. Include the copyright and permission notices with every copy or substantial portion of the software.
-
-The desktop and exported application JARs include the notices in `META-INF/neu/`. Third-party components keep their own licenses. The bundled Space Mono and Geist Mono fonts have separate [copyright notices and license terms](res/OFL.txt).
-
-## Trademarks and forks
-
-The MIT license grants no rights to Elowbe’s names, logos or branding. For a public fork or a redistributed build, choose your own name and artwork and clearly identify your project as unofficial. The [trademark policy](TRADEMARK.md) lists the brand assets and gives an example of how to credit Neu.
-
-### Building a fork
-
-Source builds and exported graphs do not check GitHub for editor updates. To update a source build, rebuild from your chosen revision and replace the JAR and its `lib/` folder together. Add trusted local graphs through **Settings → Tools**. The release workflow takes its update repository from the GitHub repository running the workflow.
-
-Set your own `<name>`, `<groupId>` and `<artifactId>` in [pom.xml](pom.xml), replace the brand assets in [res](res/) and run `mvn clean verify`. The name determines the window title, default data folder and environment override. For example, `Example Studio` uses `EXAMPLE_STUDIO_HOME`. Exported graphs inherit that build’s data folder. Default native package identifiers start with the Maven group and artifact IDs. Set your own icon, identifier and vendor in Build Settings when publishing an app.
-
-A fresh installation starts with its own settings. Copy only projects and tools you trust. Pointing different builds at the same folder shares credentials, settings and executable custom nodes. A separate folder does not sandbox a graph or hide credentials inherited from the shell.
+Neu’s source code is available under the [MIT License](LICENSE). The Neu name and artwork are covered by the [trademark policy](TRADEMARK.md). Third-party components, including the [bundled fonts](res/OFL.txt), have their own licenses.

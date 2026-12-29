@@ -1,5 +1,7 @@
 package com.neoloom.gui;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 
 import java.awt.Graphics2D;
@@ -12,7 +14,9 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 
 import javax.imageio.ImageIO;
 
@@ -22,6 +26,8 @@ import com.jinteractive.main.AppDirs;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.main.Camera;
 import com.jinteractive.main.GraphicsPanel;
+import com.jinteractive.math.Vector2D;
+import com.neoloom.mcp.AgentTodos;
 import com.neoloom.gui.AIChatDisplay.ChatMessage.MessageRole;
 import com.neoloom.gui.AIChatDisplay.ChatMessage.MessageState;
 import com.neoloom.gui.AIChatDisplay.ChatViewport;
@@ -53,8 +59,13 @@ public final class AIChatDisplayTest {
 		AIChatDisplay chat = new AIChatDisplay(panel, "", WIDTH, HEIGHT, com.jinteractive.main.Fonts.FONT);
 		checkPanelSlide(chat);
 		checkModelLabels(chat);
+		checkSubagentPicker(chat);
+		checkSubagentLogs(chat);
 		ChatViewport view = (ChatViewport) get(chat, "view");
+		checkLogScrolling(panel, chat, view);
 		Display.setFocused(chat);
+		checkChecklist(panel, chat, view);
+		checkUndoNewChat(panel, chat);
 
 		render(chat, null);
 
@@ -200,6 +211,7 @@ public final class AIChatDisplayTest {
 		check(!chat.exportMessages().toString().contains("Tool: inspect"), "tool output stays out of model context");
 
 		checkSnips(panel, chat);
+		checkWebp(chat, projects);
 
 		// Screenshots of the other states, for eyeballing.
 		chat.clearInput();
@@ -218,6 +230,88 @@ public final class AIChatDisplayTest {
 		chat.getConversation().setRunning(false);
 		System.out.println("AIChatDisplayTest passed");
 
+	}
+
+	private static void checkChecklist(GraphicsPanel panel, AIChatDisplay chat, ChatViewport view) throws Exception {
+		var original = chat.getConversation();
+		var conversation = chat.newConversation();
+		chat.setConversation(conversation);
+		conversation.addMessage(MessageRole.USER, "Build an image resizing graph with a preview.");
+		conversation.setRunning(true);
+		var listener = new McpAgentChatListener(conversation, null);
+		render(chat, null);
+		Rectangle composer = new Rectangle((Rectangle) get(chat, "composerRect"));
+		int originalHeight = view.area.height;
+		AgentTodos todos = listener.todos();
+		JSONArray items = new JSONArray(List.of("Read the graph", "Add image input", "Connect resize node",
+				"Show preview", "Test image output"));
+		JSONObject update = new JSONObject().put("items", items).put("completed", 2);
+		listener.onToolCall(AgentTodos.TOOL, update.toString());
+		listener.onToolResult(AgentTodos.TOOL, false, todos.update(update).text());
+		check(chat.getMessages().size() == 1, "checklist updates stay out of the transcript");
+		BufferedImage folded = render(chat, null);
+		Rectangle bar = new Rectangle(conversation.checklist.bounds);
+		Rectangle user = boxBounds(((List<?>) get(chat, "frameBoxes")).getFirst());
+		checkBlackPadding(folded, user, "submitted message");
+		checkBlackPadding(folded, bar, "collapsed checklist");
+		checkBlackPadding(folded, composer, "composer");
+		check(conversation.checklist.summary(true).equals("Connect resize node"), "collapsed bar names the current task");
+		check(bar.height > 0 && bar.height < 50 && view.area.height < originalHeight, "collapsed by default");
+		check(bar.y >= view.area.getMaxY() && bar.getMaxY() < composer.y, "bar between history and input");
+		Display.setHovered(chat);
+		chat.onMouseDown(new Vector2D(chat.bounds.getX() + bar.getCenterX(), chat.bounds.getY() + bar.getCenterY()),
+				ButtonType.LEFT);
+		Display.setHovered(null);
+		BufferedImage open = render(chat, null);
+		Rectangle expanded = new Rectangle(conversation.checklist.bounds);
+		checkBlackPadding(open, expanded, "expanded checklist");
+		check(open.getRGB(expanded.x + expanded.width / 4, expanded.y + 32) == NeuUI.accent().getRGB(),
+				"active checklist progress uses the Neu accent");
+		check(conversation.checklist.summary(true).equals("2 of 5 tasks complete"), "expanded header counts completed tasks");
+		check(expanded.height > bar.height + 20 * items.length(), "click reveals all rows");
+		check(composer.equals(get(chat, "composerRect")), "expansion leaves the input pinned");
+
+		chat.setConversation(chat.newConversation());
+		todos.update(new JSONObject().put("completed", 3));
+		render(chat, null);
+		check(view.area.height == originalHeight, "background progress stays in its tab");
+		chat.setConversation(conversation);
+		render(chat, null);
+		check(conversation.checklist.bounds.equals(expanded), "updates preserve expansion across tab switches");
+		chat.resize(440, 400);
+		chat.setInputText("one\ntwo\nthree\nfour");
+		render(chat, null);
+		check(conversation.checklist.bounds.height > bar.height && view.area.getMaxY() <= conversation.checklist.bounds.y,
+				"short panels leave room for history and a scrollable checklist");
+		chat.setInputText("A long draft\n".repeat(12));
+		for (int i = 0; i < 10; i++) conversation.draftImages.add(new File("sample-" + i + ".txt"));
+		render(chat, null);
+		check(conversation.checklist.bounds.height > bar.height && view.area.getMaxY() <= conversation.checklist.bounds.y,
+				"a long draft and attachments still leave room for the checklist");
+		conversation.draftImages.clear();
+		chat.resize(WIDTH, HEIGHT);
+		chat.clearInput();
+		int command = Settings.isMac() ? InputEvent.META_DOWN_MASK : InputEvent.CTRL_DOWN_MASK;
+		press(panel, chat, KeyEvent.VK_J, command | InputEvent.SHIFT_DOWN_MASK);
+		listener.abort(MessageState.CANCELLED);
+		conversation.setRunning(false);
+		render(chat, null);
+		check(conversation.checklist.summary(false).equals("3 of 5 tasks complete"), "a stopped run has no current task");
+		check(conversation.checklist.bounds.equals(bar) && todos.snapshot().completed() == 3,
+				"keyboard collapses checklist and stopping preserves partial progress");
+		chat.clearChat();
+		render(chat, null);
+		check(view.area.height == originalHeight, "clearing the chat removes the checklist");
+		chat.undoNewChat();
+		check(conversation.checklist.todos == todos, "undo restores the checklist");
+		conversation.setRunning(true);
+		check(conversation.checklist.todos.snapshot() == null, "a new run starts fresh");
+		conversation.checklist.todos.update(update.put("completed", items.length()));
+		conversation.setRunning(false);
+		render(chat, null);
+		check(conversation.checklist.bounds.equals(bar), "a new checklist starts collapsed");
+		check(conversation.checklist.summary(false).equals("All tasks complete"), "last update completes the checklist");
+		chat.setConversation(original);
 	}
 
 	private static void checkPanelSlide(AIChatDisplay chat) {
@@ -263,6 +357,285 @@ public final class AIChatDisplayTest {
 		String local = "ollama:gpt-6.3-astra:latest";
 		check(AIChatDisplay.modelDisplayName(local).equals(local), "local models keep their tags");
 		check(chat.getAvailableModels().contains("openai:gpt-6.3-astra"), "model selection retains provider IDs");
+	}
+
+	private static void checkSubagentLogs(AIChatDisplay chat) throws Exception {
+		var original = chat.getConversation();
+		var conversation = chat.newConversation();
+		chat.setConversation(conversation);
+		conversation.setRunning(true);
+		var parent = new McpAgentChatListener(conversation, null);
+		parent.onText("I'll check the graph and its outputs in parallel.");
+		parent.onToolCall("spawn_subagent", "{}");
+		var access = Map.of("neu", List.of("get_node", "get_graph"), "comfyui", List.of("comfyui_nodes"));
+		var first = parent.onSubagent(1, "ollama:helper", "Inspect the graph inputs and report any missing connections.", access, () -> {});
+		parent.onToolResult("spawn_subagent", false, "Started");
+		var stopped = new java.util.concurrent.CountDownLatch(1);
+		var second = parent.onSubagent(2, "openai:gpt-6.3-astra", "Review the latest outputs.", Map.of(), stopped::countDown);
+		parent.onToolCall("wait_subagent", "{\"id\":1}");
+		parent.onToolResult("wait_subagent", false, "Still running");
+		first.onThinking("Check connections.");
+		first.onText("I'll inspect the input nodes.");
+		second.onToolCall("list_tool_outputs", "{}");
+		first.onToolStart("a", "get_node", new JSONObject().put("id", 1));
+		first.onToolStart("b", "get_node", new JSONObject().put("query", "x".repeat(3000) + " end"));
+		String largeOutput = "z".repeat(5000) + " result";
+		first.onToolEnd("b", "get_node", false, largeOutput, List.of());
+		first.onToolEnd("a", "get_node", false, "{\"id\":1,\"connected\":true}", List.of());
+		first.onText("All inputs are connected.");
+		var card = conversation.messages.get(1);
+		var log = card.subagent;
+		var other = conversation.messages.get(2);
+		check(conversation.messages.size() == 3 && log != null && other.subagent != null, "one card per worker without polls");
+		check(card.getState() == MessageState.STREAMING && log.transcript.messages.size() == 6, "live nested messages");
+		check(log.transcript.messages.get(1).isThinking(), "child reasoning uses the thinking row");
+		check(log.transcript.messages.get(3).toolResult.text().contains("connected"), "parallel calls paired by id");
+		check(log.transcript.messages.get(4).toolInput.contains(" end"), "unabridged child input");
+		check(other.subagent.transcript.messages.size() == 2, "siblings isolated");
+		BufferedImage folded = render(chat, null);
+		List<?> boxes = (List<?>) get(chat, "frameBoxes");
+		check(boxes.size() == 3, "children start folded");
+		Rectangle header = boxBounds(boxes.get(1));
+		checkBlackPadding(folded, header, "subagent header");
+		clickHit(chat, "subagent-access");
+		render(chat, null);
+		check(log.showingAccess && log.toolCount == 3, "card shows the granted count independent of call count");
+		String shown = log.visibleMessages().getFirst().getContent();
+		check(shown.contains("get_graph") && shown.contains("comfyui_nodes") && !shown.contains("comfyui_run"),
+				"access includes unused grants and excludes denied tools");
+		clickHit(chat, "subagent-access");
+		BufferedImage expanded = render(chat, null);
+		boxes = (List<?>) get(chat, "frameBoxes");
+		check(boxes.size() == 7 && boxBounds(boxes.get(2)).x > header.x, "indented child rows with folded tool group");
+		checkBlackPadding(expanded, boxBounds(boxes.get(2)), "nested task message");
+		clickHit(chat, "group");
+		render(chat, null);
+		boxes = (List<?>) get(chat, "frameBoxes");
+		Rectangle tool = boxBounds(boxes.get(5));
+		clickAt(chat, tool.x + 12, tool.y + 5);
+		first.onEnd("All inputs are connected.", null);
+		long duration = log.elapsedMillis();
+		render(chat, null);
+		check(boxBounds(((List<?>) get(chat, "frameBoxes")).get(5)).height > tool.height, "child tool inspector expands");
+		check(card.getState() == MessageState.COMPLETE && log.transcript.messages.size() == 6, "final stream not duplicated");
+		clickAt(chat, header.x + 12, header.y + 15);
+		render(chat, null);
+		check(((List<?>) get(chat, "frameBoxes")).size() == 3, "collapse hides child rows");
+		var saved = conversation.snapshot().json();
+		clickHit(chat, "stop-subagent");
+		check(stopped.await(2, java.util.concurrent.TimeUnit.SECONDS), "stop reaches the selected child");
+		second.onEnd(null, new com.neoloom.mcp.McpAgent.StoppedException());
+		second.onText("late output");
+		check(other.getState() == MessageState.CANCELLED && conversation.isRunning(), "parent stays live after child stop");
+		check(other.subagent.transcript.messages.getLast().getState() == MessageState.CANCELLED, "pending tool stopped");
+		var third = parent.onSubagent(3, "local:helper", "Inspect video.", Map.of(), () -> {});
+		third.onEnd(null, new IllegalStateException("Model unavailable"));
+		check(conversation.messages.getLast().getState() == MessageState.ERROR
+				&& conversation.messages.getLast().subagent.transcript.messages.getLast().getContent().contains("unavailable"),
+				"failure is visible without polling");
+		parent.onToolCall("spawn_subagent", "{}");
+		parent.onToolResult("spawn_subagent", true, "Missing task");
+		check(conversation.messages.getLast().getState() == MessageState.ERROR, "failed delegation remains visible");
+		check(log.elapsedMillis() == duration, "elapsed time freezes");
+		check(conversation.exportMessages().length() == 1, "child logs stay out of the parent context");
+		var restored = chat.newConversation();
+		restored.restore(new JSONObject(saved.toString()), new com.neoloom.mcp.AgentSession());
+		var history = restored.messages.get(1).subagent;
+		check(history.access.equals(access) && restored.messages.get(2).subagent.access.isEmpty(),
+				"saved grants include tool-free children");
+		check(history.elapsedMillis() == duration && history.header.getState() == MessageState.COMPLETE, "duration restored");
+		check(history.transcript.messages.get(3).toolResult.text().equals(largeOutput)
+				&& history.transcript.messages.get(3).toolInput.contains(" end"), "full tool history restored");
+		check(restored.messages.get(2).getState() == MessageState.CANCELLED
+				&& restored.messages.get(2).subagent.transcript.messages.getLast().getState() == MessageState.CANCELLED,
+				"interrupted child and tool cannot resume spinning");
+		check(restored.exportMessages().length() == 1, "restored child logs stay local");
+		conversation.setRunning(false);
+		chat.setConversation(original);
+	}
+
+	private static void checkLogScrolling(GraphicsPanel panel, AIChatDisplay chat, ChatViewport view) throws Exception {
+		var original = chat.getConversation();
+		var conversation = chat.newConversation();
+		chat.setConversation(conversation);
+		Display.setHovered(chat);
+		try {
+			var parent = new McpAgentChatListener(conversation, null);
+			var tools = java.util.stream.IntStream.range(0, 70).mapToObj(i -> "inspect_node_" + i).toList();
+			var child = parent.onSubagent(1, "ollama:helper", "Inspect the graph connections.", Map.of("neu", tools), () -> {});
+			var log = conversation.messages.getFirst().subagent;
+			ChatViewport inner = log.viewport;
+			render(chat, null);
+			clickHit(chat, "subagent");
+			render(chat, null);
+			int shortHeight = inner.area.height;
+			check(shortHeight > 0 && inner.scrollThumb.isEmpty(), "short log fits without a scrollbar");
+
+			for (int i = 1; i <= 24; i++) {
+				child.onText("Checking the connections of node " + i + ".");
+				child.onToolCall("get_node", "{\"id\":" + i + "}");
+				child.onToolResult("get_node", false, "{\"connected\":true}");
+			}
+			for (int i = 0; i < 24; i++) conversation.addMessage(MessageRole.ASSISTANT, "Parent message " + i);
+			view.scrollToTop();
+			render(chat, null);
+			check(inner.area.height == Math.min(360, view.area.height / 2) && inner.area.height > shortHeight,
+					"long logs are capped within the panel");
+			check(inner.maxScrollOffset > 0 && inner.scrollPos == inner.maxScrollOffset
+					&& !inner.scrollThumb.isEmpty(), "scrollable log follows streaming output");
+			int parentMax = view.maxScrollOffset;
+			Rectangle header = boxBounds(((List<?>) get(chat, "frameBoxes")).getFirst());
+			var mouse = new Vector2D(chat.bounds.getX() + inner.area.getCenterX(),
+					chat.bounds.getY() + inner.area.getCenterY());
+			chat.onScroll(mouse, 2);
+			check(inner.scrollTarget < inner.maxScrollOffset && view.scrollTarget == 0, "wheel targets the child");
+			float reading = inner.scrollTarget;
+			child.onText("Connections checked.");
+			render(chat, null);
+			check(inner.scrollTarget == reading && view.maxScrollOffset == parentMax, "new output preserves reading position");
+			check(header.equals(boxBounds(((List<?>) get(chat, "frameBoxes")).getFirst())), "log header stays fixed");
+			clickHit(chat, "subagent-access");
+			render(chat, null);
+			check(log.accessView.maxScrollOffset > 0 && log.accessView.scrollPos == 0, "long access list starts at the top");
+			chat.onScroll(mouse, -2);
+			check(log.accessView.scrollTarget > 0 && inner.scrollTarget == reading, "access list scrolls independently");
+			clickHit(chat, "subagent-access");
+			render(chat, null);
+			check(inner.scrollTarget == reading, "return to the same point in the log");
+			clickPicker(chat, inner.scrollThumb);
+			check(inner.draggingScrollbar && !view.draggingScrollbar, "drag selects only the child scrollbar");
+			var screen = panel.getCamera(1).worldToScreen(mouse);
+			panel.getInputController().setManualMousePosition(screen.x, screen.y);
+			render(chat, null);
+			check(inner.scrollPos < reading && view.scrollPos == 0, "dragging moves only the child transcript");
+			chat.onMouseUp(mouse, ButtonType.LEFT);
+			check(!inner.draggingScrollbar, "releasing the thumb ends the drag");
+
+			inner.scrollToTop();
+			render(chat, null);
+			ChatMarkdown.Hit tool = null;
+			for (Object item : (List<?>) get(chat, "frameHits")) {
+				var hit = (ChatMarkdown.Hit) item;
+				if (hit.kind.equals("tool") && inner.area.contains(hit.bounds)) tool = hit;
+			}
+			check(tool != null, "visible child tools are clickable");
+			int oldMax = inner.maxScrollOffset;
+			clickAt(chat, tool.bounds.x + 5, tool.bounds.y + 5);
+			render(chat, null);
+			check(inner.maxScrollOffset > oldMax && inner.scrollTarget > 0 && view.scrollTarget == 0,
+					"tool expansion scrolls inside the log");
+			for (Object item : (List<?>) get(chat, "frameHits")) {
+				var hit = (ChatMarkdown.Hit) item;
+				if (log.transcript.messages.contains(hit.owner) && !hit.bounds.isEmpty())
+					check(inner.area.contains(hit.bounds), "child actions are clipped at the log boundary");
+			}
+			chat.resize(WIDTH, 500);
+			render(chat, null);
+			check(inner.area.height == view.area.height / 2, "log shrinks with a short panel");
+			clickAt(chat, header.x + 12, header.y + 15);
+			render(chat, null);
+			chat.onScroll(mouse, -2);
+			check(view.scrollTarget > 0, "a folded log no longer intercepts scrolling");
+		} finally {
+			Display.setHovered(null);
+			chat.resize(WIDTH, HEIGHT);
+			chat.setConversation(original);
+		}
+	}
+
+	private static void clickHit(AIChatDisplay chat, String kind) throws Exception {
+		for (Object item : (List<?>) get(chat, "frameHits")) {
+			ChatMarkdown.Hit hit = (ChatMarkdown.Hit) item;
+			if (kind.equals(hit.kind)) {
+				clickAt(chat, (int) hit.bounds.getCenterX(), (int) hit.bounds.getCenterY());
+				return;
+			}
+		}
+		throw new AssertionError("Missing " + kind);
+	}
+
+	private static void checkSubagentPicker(AIChatDisplay chat) throws Exception {
+		var preferences = java.util.prefs.Preferences.userRoot().node("com/neoloom/aichat");
+		String previous = preferences.get("subagentModel", "");
+		String parent = chat.getSelectedModel();
+		try {
+			chat.resize(440, 400);
+			render(chat, null);
+			var button = (Rectangle) get(chat, "subagentButton");
+			check(!button.intersects((Rectangle) get(chat, "newChatButton")), "subagent picker fits narrow panel");
+			Display.setHovered(chat);
+			clickPicker(chat, button);
+			render(chat, null);
+			var menu = (Rectangle) get(chat, "modelDropdownRect");
+			check(menu.x >= 0 && menu.getMaxX() <= 440, "subagent dropdown fits narrow panel");
+			List<?> rows = (List<?>) get(chat, "modelDropdownItems");
+			check(rows.size() == chat.getAvailableModels().size() + 1, "parent catalog plus inheritance");
+			int index = parent.equals(chat.getAvailableModels().getFirst()) ? 1 : 0;
+			String child = chat.getAvailableModels().get(index);
+			clickPicker(chat, new Rectangle(menu.x, menu.y + 4 + 28 * (index + 2), menu.width, 28));
+			check(chat.getSubagentModel().equals(child), "select independent subagent model");
+			check(chat.getSelectedModel().equals(parent), "parent unchanged");
+			check(child.equals(preferences.get("subagentModel", "")), "subagent model saved independently");
+			render(chat, null);
+			clickPicker(chat, button);
+			render(chat, null);
+			menu = (Rectangle) get(chat, "modelDropdownRect");
+			clickPicker(chat, new Rectangle(menu.x, menu.y + 4, menu.width, 28));
+			check(chat.getSubagentModel().equals(parent), "inherit the parent model");
+		} finally {
+			if (previous.isEmpty()) preferences.remove("subagentModel");
+			else preferences.put("subagentModel", previous);
+			preferences.flush();
+			Display.setHovered(null);
+			chat.resize(WIDTH, HEIGHT);
+		}
+	}
+
+	private static void clickPicker(AIChatDisplay chat, Rectangle bounds) {
+		chat.onMouseDown(new Vector2D(chat.bounds.getX() + bounds.getCenterX(), chat.bounds.getY() + bounds.getCenterY()),
+				ButtonType.LEFT);
+	}
+
+	/** A new chat can be undone, restoring the old log, until a message is sent. */
+	private static void checkUndoNewChat(GraphicsPanel panel, AIChatDisplay chat) {
+		chat.clearChat();
+		check(!chat.canUndoNewChat(), "clearing an empty chat leaves nothing to undo");
+		fill(chat, 4);
+		int before = chat.getMessages().size();
+		String firstId = chat.getMessages().get(0).getId();
+		chat.clearChat();
+		check(chat.getMessages().isEmpty(), "a new chat starts empty");
+		check(chat.canUndoNewChat(), "a fresh new chat can be undone");
+		chat.undoNewChat();
+		check(chat.getMessages().size() == before, "undo restores every message");
+		check(chat.getMessages().get(0).getId().equals(firstId), "undo restores the same messages");
+		check(!chat.canUndoNewChat(), "undo is spent once used");
+
+		chat.clearChat();
+		type(panel, chat, "hello");
+		press(panel, chat, KeyEvent.VK_ENTER, 0);
+		check(!chat.canUndoNewChat(), "sending a message ends the undo window");
+		chat.clearChat();
+		chat.clearChat();
+	}
+
+	private static void checkWebp(AIChatDisplay chat, Path folder) throws Exception {
+		// A translucent red 1200 × 600 lossless WebP.
+		String data = "UklGRj4AAABXRUJQVlA4TDIAAAAvr8SVEAcQ/Y/+BQAU6f9/iuh/6n//+9///ve///3vf//73//+97///e9///vf//4fHQ==";
+		File file = Files.write(folder.resolve("picture.webp"), Base64.getDecoder().decode(data)).toFile();
+		check(chat.attachImageFile(file), "WebP attachment accepted");
+		render(chat, null);
+		Map<?, ?> thumbnails = (Map<?, ?>) get(chat, "thumbnails");
+		ToolMedia tool = ToolMedia.from("data:image/webp;base64," + data, folder);
+		tool.requestThumbnail();
+		long deadline = System.nanoTime() + 5_000_000_000L;
+		while ((!thumbnails.containsKey(file) || tool.thumbnail == null) && System.nanoTime() < deadline) Thread.sleep(10);
+		BufferedImage thumb = (BufferedImage) thumbnails.get(file);
+		check(thumb != null && thumb.getWidth() == 360 && thumb.getHeight() == 180, "WebP composer thumbnail");
+		check(tool.thumbnail != null && tool.thumbnail.getWidth() == 240 && tool.thumbnail.getRGB(0, 0) == 0x7fff0000,
+				"WebP tool thumbnail with alpha");
+		check(((BufferedImage) tool.loadOriginal()).getWidth() == 1200, "WebP original opens at full resolution");
+		chat.getConversation().draftImages.remove(file);
 	}
 
 	/** Attached snips: composer thumbnails, image-only sends, bubbles, history, and the crop math. */
@@ -423,7 +796,13 @@ public final class AIChatDisplayTest {
 		return (Rectangle) method.invoke(box);
 	}
 
-	private static void render(AIChatDisplay chat, String file) throws Exception {
+	private static void checkBlackPadding(BufferedImage image, Rectangle row, String label) {
+		// In the top padding, inside these right-aligned messages and clear of the Stop button.
+		check(image.getRGB(row.x + row.width - 72, row.y + 4) == java.awt.Color.BLACK.getRGB(),
+				label + " has a pure black background");
+	}
+
+	private static BufferedImage render(AIChatDisplay chat, String file) throws Exception {
 		BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
 		Graphics2D g = image.createGraphics();
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -434,6 +813,7 @@ public final class AIChatDisplayTest {
 		if (file != null) {
 			ImageIO.write(image, "png", new File(file));
 		}
+		return image;
 	}
 
 	private static void type(GraphicsPanel panel, AIChatDisplay chat, String text) {

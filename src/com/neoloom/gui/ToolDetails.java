@@ -41,9 +41,8 @@ final class ToolDetails {
 	private static final int MAX_EXPANDED_TEXT = 1024;
 	private static final int MAX_INLINE_CHARS = 32 * 1024 * 1024;
 	private static final int MAX_JSON_DEPTH = 96;
-	private static final Color BORDER = new Color(0x252529), HOVER = new Color(0x101013);
-	private static final Color KEY = new Color(0xDEDEE5), STRING = new Color(0xA2D9BD);
-	private static final Color NUMBER = new Color(0xA6CAFF), BOOL = new Color(0xC8B0FA);
+	private static final Color BORDER = AgentStyle.BORDER, HOVER = NeuUI.HOVER;
+	private static final Color KEY = NeuUI.TEXT;
 	private static final Pattern ENCODED = Pattern.compile("[A-Za-z0-9+/=_-]++");
 	private static final Pattern REF = Pattern.compile("\\[(\\$r\\d+\\.[\\w.-]+)\\]|(?m)^(\\$r\\d+\\.[\\w.-]+) from ");
 	private static final Pattern FILE = Pattern.compile(
@@ -60,6 +59,11 @@ final class ToolDetails {
 		}
 
 		static Result capture(String text, List<String> media, Path folder, Function<String, Object> resolve) {
+			return capture(text, media, folder, resolve, false);
+		}
+
+		static Result capture(String text, List<String> media, Path folder, Function<String, Object> resolve,
+				boolean keepOriginal) {
 			// Called on the tool worker. Keep files, not large base64 strings, in chat history.
 			List<File> files = new ArrayList<>();
 			for (String block : media) {
@@ -70,7 +74,7 @@ final class ToolDetails {
 					// A malformed attachment must not hide the text or fail the agent run.
 				}
 			}
-			String shown = McpAgent.excerpt(text, MAX_RESULT_CHARS);
+			String shown = keepOriginal && text != null ? text : McpAgent.excerpt(text, MAX_RESULT_CHARS);
 			if (shown.isEmpty() && !media.isEmpty() && files.isEmpty()) shown = "Media preview unavailable.";
 			Object parsed = json(text == null ? "" : text);
 			if (parsed instanceof String) parsed = shown;
@@ -137,9 +141,14 @@ final class ToolDetails {
 	private Theme theme;
 
 	ToolDetails(String detail, Result result, boolean error) {
+		this(detail, result, error, null);
+	}
+
+	ToolDetails(String detail, Result result, boolean error, String originalInput) {
 		folder = result == null ? null : result.folder();
 		int marker = detail.indexOf("\n→ ");
 		String input = marker >= 0 ? detail.substring(0, marker) : detail.startsWith("→ ") ? "" : detail;
+		if (originalInput != null) input = originalInput;
 		String output = result != null ? result.text() : marker >= 0 ? detail.substring(marker + 3)
 				: detail.startsWith("→ ") ? detail.substring(2) : "";
 		if (error && output.startsWith("Error: ")) output = output.substring(7);
@@ -216,7 +225,7 @@ final class ToolDetails {
 	}
 
 	/** Accept whole JSON values, including fenced results. Never discard trailing text. */
-	private static Object json(String raw) {
+	static Object json(String raw) {
 		String text = raw.strip();
 		if (text.startsWith("```") && text.endsWith("```") && text.indexOf('\n') >= 0 && text.length() > 6)
 			text = text.substring(text.indexOf('\n') + 1, text.length() - 3).strip();
@@ -356,10 +365,7 @@ final class ToolDetails {
 		try {
 			g.clipRect(x, y, width, height);
 			Rectangle clip = g.getClipBounds();
-			g.setColor(Color.BLACK);
-			g.fillRoundRect(x, y, width, height, 16, 16);
-			g.setColor(BORDER);
-			g.drawRoundRect(x, y, width - 1, height - 1, 16, 16);
+			AgentStyle.card(g, new Rectangle(x, y, width, height), false);
 			for (int i = 0; i < rows.size(); i++) {
 				Row row = rows.get(i);
 				int top = y + row.y, cy = top + row.height / 2;
@@ -413,7 +419,7 @@ final class ToolDetails {
 					label(g, key, left + 20, cy);
 					int tx = left + 32 + fm.stringWidth(key);
 					g.setColor(item.count() >= 0 || item.value == JSONObject.NULL ? NeuUI.MUTED
-							: item.value instanceof Number ? NUMBER : item.value instanceof Boolean ? BOOL : STRING);
+							: item.value instanceof String ? ChatMarkdown.CODE_TEXT : AgentStyle.ACCENT_TEXT);
 					boolean copy = hot && !(item.value instanceof List<?>);
 					label(g, fit(fm, row.text, right - tx - (copy ? 26 : 0)), tx, cy);
 					if (copy) hits.add(new Hit(copyIcon(g, right, cy, mx, my), COPY_VALUE, id, owner));

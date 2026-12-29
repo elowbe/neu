@@ -23,6 +23,7 @@ import java.awt.event.KeyListener;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseListener;
 import java.io.File;
+import java.nio.file.Path;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -69,6 +70,7 @@ import com.loom.graph.nodes.OllamaListModelsNode;
 import com.neoloom.gui.AIChatDisplay.ChatMessage.MessageType;
 import com.neoloom.gui.callbacks.AIChatCallback;
 import com.neoloom.gui.callbacks.ConfirmCallback;
+import com.jinteractive.gui.neo.HostDialogs;
 import com.neoloom.gui.callbacks.TextInputCallback;
 import com.neoloom.main.Neu;
 import com.neoloom.mcp.AgentSession;
@@ -120,6 +122,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private static final int CHAT_PAD_BOTTOM = 16;
 	private static final int SCROLLBAR_ROOM = 8;
 	private static final int GUTTER = 20;
+	private static final int SUBAGENT_MAX_HEIGHT = 360;
+	private static final int LOG_PAD = 8;
+	private static final int LOG_RAIL = 14;
 	private static final int MESSAGE_GAP = 18;
 	private static final int TOOL_GAP = 4;
 	private static final int STATUS_GAP = 10;
@@ -143,30 +148,15 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private static final int FILE_CARD_HEIGHT = 52;
 
 	// Colors (dark theme, Neu accent)
-	private static final Color BACKGROUND_COLOR = Colors.black;
-	private static final Color CHAT_BACKGROUND = Colors.black;
-	private static final Color INPUT_BACKGROUND = new Color(0x1C1C20);
-	private static final Color COMPOSER_BACKGROUND = new Color(0x0B0B0D);
 	private static final Color TEXT_COLOR = NeuUI.TEXT;
 	private static final Color SECONDARY_TEXT = NeuUI.MUTED;
 	private static final Color FAINT_TEXT = NeuUI.DIM;
-	private static final Color USER_MESSAGE_BG = new Color(0x1158A6);
-	private static final Color ASSISTANT_MESSAGE_BG = new Color(0x1C1C20);
-	private static final Color SYSTEM_MESSAGE_BG = new Color(0x1A2C3D);
-	private static final Color USER_BUBBLE = new Color(0x141417);
-	private static final Color USER_BUBBLE_BORDER = new Color(0x2A2A30);
-	private static final Color SELECTION_COLOR = new Color(0x264F78);
-	private static final Color TYPING_INDICATOR = NeuUI.INFO;
 	private static final Color ERROR_COLOR = NeuUI.DANGER;
-	private static final Color ERROR_CARD = new Color(0x1F0F12);
 	private static final Color SUCCESS_COLOR = NeuUI.SUCCESS;
-	private static final Color BUTTON_HOVER = new Color(0x2A2A30);
-	private static final Color ROW_HOVER = new Color(0x111114);
-	private static final Color SEND_BUTTON_COLOR = new Color(0x238636);
-	private static final Color SEND_BUTTON_HOVER = new Color(0x2EA043);
-	private static final Color CLEAR_BUTTON_COLOR = new Color(0xDA3633);
-	private static final Color MENTION_TEXT = new Color(0xFFB3C9);
-	private static final Color MENTION_QUERY = new Color(0xFF8FB1);
+	private static final Color BUTTON_HOVER = NeuUI.HOVER;
+	private static final Color ROW_HOVER = NeuUI.SURFACE;
+	private static final Color MENTION_TEXT = NeuUI.mix(NeuUI.accent(), TEXT_COLOR, 0.65f);
+	private static final Color MENTION_QUERY = AgentStyle.ACCENT_TEXT;
 
 	private static final Cursor TEXT_CURSOR = new Cursor(Cursor.TEXT_CURSOR);
 	private static final Cursor HAND_CURSOR = new Cursor(Cursor.HAND_CURSOR);
@@ -184,7 +174,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	/** How a message is drawn. */
 	private enum Kind {
-		USER, ASSISTANT, THINKING, TOOL, STATUS, ERROR, INTERACTIVE
+		USER, ASSISTANT, THINKING, TOOL, STATUS, ERROR, INTERACTIVE, SUBAGENT
 	}
 
 	/** Commands offered when the input starts with '/'. */
@@ -222,6 +212,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	}
 
 	private static final String HIT_TOOL = "tool";
+	private static final String HIT_ACCESS = "subagent-access";
+	private static final String HIT_SUBAGENT = "subagent";
+	private static final String HIT_STOP_CHILD = "stop-subagent";
 	private static final String HIT_GROUP = "group";
 	private static final String HIT_CHIP = "chip";
 	private static final String HIT_JUMP = "jump";
@@ -240,6 +233,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	// Chat scrolling: the message list's area and scroll state
 	private final ChatViewport view = new ChatViewport();
+	private ChatViewport draggedViewport;
 	private int scrollDragStartY;
 	private float scrollDragStartPos;
 
@@ -325,6 +319,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	// UI Buttons
 	private Rectangle modelButton;
+	private final Rectangle subagentButton = new Rectangle();
+	/** Empty follows the parent. An explicit model stays pinned even while its server is offline. */
+	private String subagentModel = "";
+	private boolean choosingSubagent;
 	private Rectangle claudeConfigButton;
 	private final Rectangle thinkingButton = new Rectangle();
 	private Rectangle newChatButton;
@@ -346,21 +344,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private int maxDropdownScrollOffset = 0;
 	private Rectangle modelDropdownRect; // viewport rect for dropdown
 
-	private static class ModelItem {
-		Rectangle bounds;
-		String provider;
-		String model; // null when header
-		boolean header;
+	private record ModelItem(Rectangle bounds, String id) {}
 
-		ModelItem(Rectangle bounds, String provider, String model, boolean header) {
-			this.bounds = bounds;
-			this.provider = provider;
-			this.model = model;
-			this.header = header;
-		}
-	}
-
-	private List<ModelItem> modelDropdownItems = new ArrayList<>();
+	private final List<ModelItem> modelDropdownItems = new ArrayList<>();
 
 	// Thinking level per effort group ("openai", "anthropic", "local"); set from
 	// the AI settings page.
@@ -393,6 +379,71 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		void onComplete();
 	}
 
+	/** One independent log. Only its header belongs to the parent conversation. */
+	static final class SubagentLog {
+		final ChatMessage header;
+		final int id;
+		final String model, summary;
+		final Conversation transcript;
+		final ChatViewport viewport = new ChatViewport();
+		// Older saved chats did not record a grant. Never infer it from today's settings.
+		final Map<String, List<String>> access;
+		final int toolCount;
+		final ChatViewport accessView = new ChatViewport();
+		boolean showingAccess;
+		private ChatMessage accessMessage;
+		private final long started = System.nanoTime();
+		private volatile long duration;
+		private volatile Runnable stop;
+
+		SubagentLog(ChatMessage header, int id, String model, Conversation transcript, Runnable stop, long duration,
+				Map<String, List<String>> access) {
+			this.access = access;
+			toolCount = access == null ? 0 : access.values().stream().mapToInt(List::size).sum();
+			accessView.scrollToTop();
+			this.header = header;
+			this.id = id;
+			this.model = model;
+			this.transcript = transcript;
+			this.stop = stop;
+			this.duration = duration;
+			summary = transcript.messages.isEmpty() ? "" : transcript.messages.getFirst().content.strip().replaceAll("\\s+", " ");
+		}
+
+		List<ChatMessage> visibleMessages() {
+			if (!showingAccess) return List.copyOf(transcript.messages);
+			if (accessMessage == null) {
+				StringBuilder text = new StringBuilder();
+				if (access.isEmpty()) text.append("No MCP tools are available to this subagent.");
+				access.forEach((server, names) -> {
+					if (!text.isEmpty()) text.append("\n\n");
+					text.append("**").append(server).append("** · ").append(names.size());
+					for (String tool : names) text.append("\n`").append(tool).append("`");
+				});
+				accessMessage = new ChatMessage(header.id + "_access", ChatMessage.MessageRole.SYSTEM, text.toString());
+				accessMessage.exportable = false;
+			}
+			return List.of(accessMessage);
+		}
+
+		long elapsedMillis() {
+			long fixed = duration;
+			return fixed < 0 ? (System.nanoTime() - started) / 1_000_000 : fixed;
+		}
+
+		synchronized void requestStop() {
+			if (stop == null) return;
+			Thread.ofVirtual().name("Stop subagent " + id).start(stop);
+			stop = null;
+		}
+
+		synchronized void finish(ChatMessage.MessageState state) {
+			duration = elapsedMillis();
+			stop = null;
+			header.setState(state);
+		}
+	}
+
 	/**
 	 * A chat message. Rendering state (its laid-out text, whether its details are
 	 * expanded) lives here too so it survives scrolling and tab switches.
@@ -405,14 +456,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 
 		public enum MessageRole {
-			USER("You", USER_MESSAGE_BG), ASSISTANT("AI", ASSISTANT_MESSAGE_BG), SYSTEM("System", SYSTEM_MESSAGE_BG);
+			USER("You"), ASSISTANT("AI"), SYSTEM("System");
 
 			public final String displayName;
-			public final Color backgroundColor;
+			public final Color backgroundColor = NeuUI.PANEL;
 
-			MessageRole(String displayName, Color backgroundColor) {
+			MessageRole(String displayName) {
 				this.displayName = displayName;
-				this.backgroundColor = backgroundColor;
 			}
 		}
 
@@ -454,6 +504,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		// Rendering state
 		private boolean expanded;
 		volatile ToolDetails.Result toolResult;
+		volatile String toolInput;
+		SubagentLog subagent;
 		private ToolDetails details;
 		private ToolDetails.Result renderedResult;
 		private int detailsVersion = -1;
@@ -683,29 +735,32 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			selectedModel = availableModels.get(0);
 		}
 		restoreSavedModel();
+		String child = savedModel(SUBAGENT_MODEL_KEY);
+		if (child != null) subagentModel = child;
 		// Auto-populate Ollama models in background
 		refreshOllamaModelsAsync();
 	}
 
 	private static final String SELECTED_MODEL_KEY = "selectedModel";
+	private static final String SUBAGENT_MODEL_KEY = "subagentModel";
 
 	private static Preferences preferences() {
 		return Preferences.userRoot().node("com/neoloom/aichat");
 	}
 
 	/** The model last picked in the selector, or null. */
-	private static String savedModel() {
+	private static String savedModel(String key) {
 		try {
-			String saved = preferences().get(SELECTED_MODEL_KEY, null);
+			String saved = preferences().get(key, null);
 			return saved == null || saved.isBlank() ? null : saved;
 		} catch (Exception e) {
 			return null;
 		}
 	}
 
-	private static void saveModel(String model) {
+	private static void saveModel(String key, String model) {
 		try {
-			preferences().put(SELECTED_MODEL_KEY, model);
+			preferences().put(key, model);
 			preferences().flush();
 		} catch (Exception e) {
 			// Preferences unavailable: the choice just won't persist
@@ -714,7 +769,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	/** Selects the saved model if it is currently available. */
 	private boolean restoreSavedModel() {
-		String saved = savedModel();
+		String saved = savedModel(SELECTED_MODEL_KEY);
 		if (saved != null && availableModels.contains(saved)) {
 			selectedModel = saved;
 			return true;
@@ -770,7 +825,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		contextMenu.addSeparator();
 
 		JMenuItem clearChatItem = new JMenuItem("Clear Chat");
-		clearChatItem.addActionListener(e -> clearChat());
+		clearChatItem.addActionListener(e -> requestNewChat());
 		contextMenu.add(clearChatItem);
 
 		contextMenu.addSeparator();
@@ -812,13 +867,14 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 
 		// Draw main background
-		g2d.setColor(BACKGROUND_COLOR);
+		g2d.setColor(NeuUI.PANEL);
 		g2d.fillRect(0, 0, width + 1, height + 10);
 
 		// The composer sizes itself to its text, and the chat takes what is left.
 		layoutFrame(g2d);
 
 		drawChatArea(g2d, view, messages, conversation, true, mx, my, hits, boxes);
+		conversation.checklist.draw(g2d, theme, conversation.isRunning() && !conversation.isStopping(), mx, my);
 		drawComposer(g2d, mx, my);
 		drawToolbar(g2d, toolbarRect);
 		drawResizeEdge(g2d);
@@ -857,11 +913,29 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		List<WrappedLine> wrapped = wrapInputText(inputFm, inputWrapWidth);
 		int lineHeight = inputFm.getHeight();
 		int visibleLines = Math.max(1, Math.min(MAX_INPUT_LINES, wrapped.size()));
-		int textHeight = visibleLines * lineHeight;
-		// Attached snips sit in a row above the text.
+		int chatTop = TOOLBAR_HEIGHT + SECTION_GAP;
+		int checklistTop = chatTop + SECTION_GAP + 40;
+		AgentChecklist checklist = conversation.checklist;
+		int controls = INPUT_PAD_TOP + 6 + ACTION_ROW + 6;
+		int checklistSpace = checklist.minimumSpace();
+		int room = height - PADDING - checklistTop - checklistSpace - controls;
 		List<Rectangle> thumbs = thumbLayout(attachments, inputWrapWidth, ATTACH_THUMB);
 		int attachHeight = thumbs.isEmpty() ? 0 : extentY(thumbs) + THUMB_GAP;
-		int composerHeight = INPUT_PAD_TOP + attachHeight + textHeight + 6 + ACTION_ROW + 6;
+		if (checklistSpace > 0) {
+			// Even with ten attachments, leave space for a line of text and the checklist.
+			if (attachHeight + lineHeight > room) {
+				int columns = (thumbs.size() + 1) / 2;
+				int cell = (inputWrapWidth + THUMB_GAP) / columns;
+				for (int i = 0; i < thumbs.size(); i++) {
+					thumbs.get(i).setBounds(i % columns * cell, i / columns * (32 + THUMB_GAP), cell - THUMB_GAP, 32);
+				}
+				attachHeight = extentY(thumbs) + THUMB_GAP;
+			}
+			visibleLines = Math.clamp((room - attachHeight) / lineHeight, 1, visibleLines);
+		}
+		int textHeight = visibleLines * lineHeight;
+		if (textHeight < inputTextRect.height) caretScrollPending = true;
+		int composerHeight = controls + attachHeight + textHeight;
 
 		toolbarRect.setBounds(0, 0, width, TOOLBAR_HEIGHT);
 		composerRect.setBounds(PADDING, height - PADDING - composerHeight, innerWidth, composerHeight);
@@ -874,8 +948,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			attachmentBounds.add(thumb);
 			attachmentRemoveBounds.add(new Rectangle(thumb.x + thumb.width - 18, thumb.y + 2, 16, 16));
 		}
-		int chatTop = toolbarRect.y + toolbarRect.height + SECTION_GAP;
-		view.area.setBounds(PADDING, chatTop, innerWidth, Math.max(40, composerRect.y - SECTION_GAP - chatTop));
+		checklist.layout(composerRect, checklistTop);
+		int chatBottom = checklist.bounds.isEmpty() ? composerRect.y : checklist.bounds.y;
+		view.area.setBounds(PADDING, chatTop, innerWidth, Math.max(40, chatBottom - SECTION_GAP - chatTop));
 
 		maxInputScrollOffset = Math.max(0, wrapped.size() * lineHeight - textHeight);
 		if (caretScrollPending) {
@@ -932,21 +1007,34 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		FontMetrics bfm = g2d.getFontMetrics();
 		int newWidth = bfm.stringWidth("New chat") + 40;
 		newChatButton.setBounds(r.x + r.width - 8 - newWidth, Math.round(headerMid - 14), newWidth, 28);
-		boolean canClear = !messages.isEmpty();
-		NeuUI.button(g2d, newChatButton, "New chat", icon(FontAwesome.PLUS, 11, canClear ? TEXT_COLOR : FAINT_TEXT),
+		boolean canUndo = canUndoNewChat();
+		boolean canClear = canUndo || !messages.isEmpty();
+		NeuUI.button(g2d, newChatButton, canUndo ? "Undo" : "New chat",
+				icon(canUndo ? FontAwesome.UNDO : FontAwesome.PLUS, 11, canClear ? TEXT_COLOR : FAINT_TEXT),
 				NeuUI.ButtonStyle.GHOST, canClear && newChatButton.contains(lastMouse) ? 1f : 0f, canClear);
 		g2d.setFont(Neu.font_small_bold.deriveFont(13f));
 		FontMetrics tfm = g2d.getFontMetrics();
 		int titleX = r.x + 14;
 		g2d.setColor(TEXT_COLOR);
 		g2d.drawString("Agent", titleX, NeuUI.baseline(tfm, headerMid));
+		int maxChildWidth = Math.min(300, newChatButton.x - titleX - 136);
+		String childLabel = "Subagents · Same as parent";
+		if (!subagentModel.isEmpty()) {
+			String label = modelDisplayName(subagentModel);
+			childLabel = "Subagents · " + label.substring(label.indexOf(':') + 1);
+		} else if (bfm.stringWidth(childLabel) + 36 > maxChildWidth) {
+			childLabel = "Subagents · Parent";
+		}
+		int childWidth = Math.min(maxChildWidth, bfm.stringWidth(childLabel) + 36);
+		subagentButton.setBounds(newChatButton.x - childWidth - 8, newChatButton.y, childWidth, 28);
+		drawPill(g2d, subagentButton, null, null, childLabel, modelDropdownOpen && choosingSubagent, true);
 		if (conversation.isRunning()) {
 			g2d.setFont(NeuUI.smallFont());
 			FontMetrics sfm = g2d.getFontMetrics();
 			String status = conversation.isStopping() ? "stopping…" : "working…";
 			int statusX = titleX + tfm.stringWidth("Agent") + 8;
 			g2d.setColor(NeuUI.accent());
-			g2d.drawString(ellipsize(sfm, status, Math.max(0, newChatButton.x - 8 - statusX)), statusX,
+			g2d.drawString(ellipsize(sfm, status, Math.max(0, subagentButton.x - 8 - statusX)), statusX,
 					NeuUI.baseline(sfm, headerMid));
 		}
 
@@ -983,7 +1071,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 		drawModelButton(g2d);
 		if (showThinking) {
-			drawPill(g2d, thinkingButton, icon(FontAwesome.LIGHTBULB_O, 13, NeuUI.WARNING), null,
+			drawPill(g2d, thinkingButton, icon(FontAwesome.LIGHTBULB_O, 13, NeuUI.accent()), null,
 					capitalize(getReasoningEffort()), thinkingDropdownOpen, true);
 		}
 		if (showConfig) {
@@ -994,9 +1082,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	/** A rounded picker like the project panel's branch pill: icon, text, caret. */
 	private void drawPill(Graphics2D g2d, Rectangle b, Icon leading, String prefix, String text, boolean open,
 			boolean enabled) {
-		float hover = enabled && (open || b.contains(lastMouse)) ? 1f : 0f;
-		g2d.setColor(NeuUI.withAlpha(Color.white, 0.03f + 0.08f * hover));
-		g2d.fill(NeuUI.round(b, 16));
+		boolean hover = enabled && (open || b.contains(lastMouse));
+		AgentStyle.surface(g2d, b, 16, hover ? AgentStyle.HOVER_BORDER : NeuUI.HAIRLINE);
 		float cy = b.y + b.height / 2f;
 		int x = b.x + 9;
 		if (leading != null) {
@@ -1040,7 +1127,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		String provider = separator < 0 ? "" : model.substring(0, separator);
 		model = model.substring(separator + 1);
 		drawPill(g2d, modelButton, icon(FontAwesome.BOLT, 13, NeuUI.accent()), provider, model,
-				modelDropdownOpen, true);
+				modelDropdownOpen && !choosingSubagent, true);
 	}
 
 	private static Icon icon(IconCode code, int size, Color color) {
@@ -1099,7 +1186,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	 * and only once there is a profile to choose or a session pinned to one.
 	 */
 	private boolean showClaudeConfigPicker() {
-		return EFFORT_GROUP_ANTHROPIC.equals(providerFor(selectedModel)) && (claudeConfigProfiles.size() > 1
+		return (EFFORT_GROUP_ANTHROPIC.equals(providerFor(selectedModel))
+				|| EFFORT_GROUP_ANTHROPIC.equals(providerFor(subagentModel))) && (claudeConfigProfiles.size() > 1
 				|| (conversation.claudeConfigDir != null && !conversation.claudeConfigDir.isEmpty()));
 	}
 
@@ -1110,7 +1198,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawClaudeConfigButton(Graphics2D g2d) {
 		boolean locked = isClaudeConfigLocked();
 		Icon leading = locked ? icon(FontAwesome.LOCK, 12, SECONDARY_TEXT)
-				: icon(FontAwesome.USER_CIRCLE_O, 13, NeuUI.INFO);
+				: icon(FontAwesome.USER_CIRCLE_O, 13, NeuUI.accent());
 		drawPill(g2d, claudeConfigButton, leading, null, claudeConfigText(), claudeConfigDropdownOpen, !locked);
 	}
 
@@ -1128,7 +1216,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawClaudeConfigDropdown(Graphics2D g2d) {
 		Rectangle r = claudeConfigDropdownRect();
 		boolean locked = isClaudeConfigLocked();
-		NeuUI.popup(g2d, r);
+		AgentStyle.popup(g2d, r);
 		NeuUI.sectionLabel(g2d, locked ? "SESSION LOCKED · CLEAR CHAT TO SWITCH" : "CLAUDE CODE PROFILE", r.x + 14,
 				r.y + 18);
 		claudeConfigDropdownItemBounds.clear();
@@ -1156,7 +1244,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawThinkingDropdown(Graphics2D g2d) {
 		String[] options = reasoningEffortOptionsForModel(selectedModel);
 		Rectangle r = thinkingDropdownRect();
-		NeuUI.popup(g2d, r);
+		AgentStyle.popup(g2d, r);
 		NeuUI.sectionLabel(g2d, "THINKING · " + thinkingSourceLabel(selectedModel), r.x + 14, r.y + 18);
 		thinkingDropdownItemBounds.clear();
 		String current = getReasoningEffort();
@@ -1202,15 +1290,26 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return ChatMarkdown.ellipsize(fm, text, maxWidth);
 	}
 
+	private void openModelDropdown(boolean subagent) {
+		choosingSubagent = subagent;
+		modelDropdownOpen = true;
+		dropdownScrollOffset = 0;
+		modelDropdownRect = null;
+		modelDropdownItems.clear();
+		refreshOllamaModelsAsync();
+	}
+
 	private void drawModelDropdown(Graphics2D g2d) {
-		int dropdownX = modelButton.x;
-		int dropdownY = modelButton.y + modelButton.height + 6;
-		int dropdownWidth = Math.max(modelButton.width, 260);
+		Rectangle anchor = choosingSubagent ? subagentButton : modelButton;
+		int dropdownWidth = Math.max(anchor.width, 260);
+		int dropdownX = choosingSubagent ? anchor.x + anchor.width - dropdownWidth : anchor.x;
+		int dropdownY = anchor.y + anchor.height + 6;
+		String selected = choosingSubagent ? subagentModel : selectedModel;
 		int rowHeight = 28;
 		int maxViewportHeight = Math.max(120, Math.min(500, height - dropdownY - PADDING));
 
 		// Precompute total content height: headers + models
-		int rows = 0;
+		int rows = choosingSubagent ? 1 : 0;
 		for (Map.Entry<String, List<String>> e : providerModels.entrySet()) {
 			rows += 1; // header
 			rows += e.getValue().size();
@@ -1218,7 +1317,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int contentHeight = rows * rowHeight + 8; // padding
 		int viewportHeight = Math.min(contentHeight, maxViewportHeight);
 
-		NeuUI.popup(g2d, new Rectangle(dropdownX, dropdownY, dropdownWidth, viewportHeight));
+		AgentStyle.popup(g2d, new Rectangle(dropdownX, dropdownY, dropdownWidth, viewportHeight));
 
 		Shape oldClip = g2d.getClip();
 		g2d.clip(new Rectangle(dropdownX + 2, dropdownY + 2, dropdownWidth - 4, viewportHeight - 4));
@@ -1230,8 +1329,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		modelDropdownItems.clear();
 		boolean anyHovered = false;
 		int yCursor = dropdownY + 4 - dropdownScrollOffset;
-		g2d.setFont(theme.body);
-		FontMetrics fm = g2d.getFontMetrics();
+		if (choosingSubagent) {
+			Rectangle same = new Rectangle(dropdownX, yCursor, dropdownWidth, rowHeight);
+			modelDropdownItems.add(new ModelItem(same, ""));
+			drawMenuRow(g2d, same, "Same as parent", null, selected.isEmpty(), true);
+			anyHovered = same.contains(lastMouse);
+			yCursor += rowHeight;
+		}
 
 		for (Map.Entry<String, List<String>> e : providerModels.entrySet()) {
 			String provider = e.getKey();
@@ -1239,23 +1343,19 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 			// Header row (non-clickable)
 			Rectangle headerRect = new Rectangle(dropdownX, yCursor, dropdownWidth, rowHeight);
-			modelDropdownItems.add(new ModelItem(null, provider, null, true));
 			NeuUI.sectionLabel(g2d, provider.toUpperCase(Locale.ROOT), headerRect.x + 14,
 					Math.round(NeuUI.baseline(g2d.getFontMetrics(NeuUI.labelFont()), headerRect.y + headerRect.height / 2f + 2)));
 			yCursor += rowHeight;
 
 			for (String model : models) {
 				Rectangle itemRect = new Rectangle(dropdownX, yCursor, dropdownWidth, rowHeight);
-				ModelItem item = new ModelItem(itemRect, provider, model, false);
-				modelDropdownItems.add(item);
-				if (itemRect.y + itemRect.height >= dropdownY && itemRect.y <= dropdownY + viewportHeight) {
-					String fullName = item.provider + ":" + item.model;
+				String fullName = provider + ":" + model;
+				modelDropdownItems.add(new ModelItem(itemRect, fullName));
+				if (itemRect.intersects(modelDropdownRect)) {
 					anyHovered |= itemRect.contains(lastMouse);
 					String label = modelDisplayName(fullName);
 					drawMenuRow(g2d, itemRect, label.substring(label.indexOf(':') + 1), null,
-							fullName.equals(selectedModel), true);
-				} else {
-					item.bounds = null;
+							fullName.equals(selected), true);
 				}
 				yCursor += rowHeight;
 			}
@@ -1281,12 +1381,14 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawChatArea(Graphics2D g2d, ChatViewport vp, List<ChatMessage> source, Conversation conv,
 			boolean emptyState, int mx, int my, List<ChatMarkdown.Hit> hits, List<MessageBox> boxes) {
 		Rectangle area = vp.area;
-		g2d.setColor(CHAT_BACKGROUND);
+		g2d.setColor(NeuUI.PANEL);
 		g2d.fillRect(area.x, area.y, area.width, area.height);
 
 		List<ChatMessage> snapshot = new ArrayList<>(source);
 		boolean working = conv.isRunning();
 		if (snapshot.isEmpty() && !working) {
+			vp.logs = List.of();
+			vp.scrollThumb.setBounds(0, 0, 0, 0);
 			vp.maxScrollOffset = 0;
 			vp.scrollPos = vp.scrollTarget = 0;
 			if (emptyState) {
@@ -1298,59 +1400,113 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int x = area.x + CHAT_PAD_X;
 		int w = area.width - CHAT_PAD_X * 2 - SCROLLBAR_ROOM;
 
-		// One measuring pass drives drawing, hit-testing and the scroll range, so
-		// they can never disagree about where content ends.
-		List<Row> rows = groupToolRuns(snapshot);
-		int n = rows.size();
-		int[] heights = new int[n];
-		int[] gaps = new int[n];
-		int total = CHAT_PAD_TOP;
-		for (int i = 0; i < n; i++) {
-			Row row = rows.get(i);
-			heights[i] = row.isGroupHeader() ? toolRowHeight(g2d) : messageHeight(g2d, row.message(), w);
-			gaps[i] = i == 0 ? 0 : gapBetween(rows.get(i - 1), row);
-			total += gaps[i] + heights[i];
-		}
-		int workingHeight = workingRowHeight(g2d);
-		if (working) {
-			total += (n == 0 ? 0 : MESSAGE_GAP) + workingHeight;
-		}
-		total += CHAT_PAD_BOTTOM;
-		vp.measureContent(total);
+		// The parent reserves just the visible height of each log. Its complete layout
+		// still drives the child's scrollbar, clipping and message interaction.
+		int logLimit = Math.min(SUBAGENT_MAX_HEIGHT, Math.max(1, area.height / 2));
+		Transcript layout = measureTranscript(g2d, snapshot, w, logLimit);
+		int workingHeight = working ? workingRowHeight(g2d) : 0;
+		int workingGap = working && !snapshot.isEmpty() ? MESSAGE_GAP : 0;
+		vp.measureContent(CHAT_PAD_TOP + layout.height + workingGap + workingHeight + CHAT_PAD_BOTTOM);
 		updateScroll(vp);
 
 		Shape oldClip = g2d.getClip();
 		g2d.clip(area);
-		boolean mouseInChat = area.contains(mx, my);
 		int y = area.y + CHAT_PAD_TOP - Math.round(vp.scrollPos);
-		for (int i = 0; i < n; i++) {
-			y += gaps[i];
-			Row row = rows.get(i);
-			Rectangle box = new Rectangle(x, y, w, heights[i]);
-			if (row.isGroupHeader()) {
-				if (y + heights[i] >= area.y && y <= area.y + area.height) {
-					drawGroupHeader(g2d, row, box, mx, my, hits);
-				}
-				y += heights[i];
-				continue;
-			}
-			ChatMessage message = row.message();
-			boxes.add(new MessageBox(message, box));
-			if (y + heights[i] >= area.y && y <= area.y + area.height) {
-				boolean hover = mouseInChat && new Rectangle(x - CHAT_PAD_X, y - 4, area.width, heights[i] + 8)
-						.contains(mx, my);
-				drawMessage(g2d, message, box, hover, mx, my, hits);
-			}
-			y += heights[i];
-		}
+		drawRows(g2d, vp, layout, x, y, w, mx, my, hits, boxes);
 		if (working) {
-			y += n == 0 ? 0 : MESSAGE_GAP;
-			drawWorkingRow(g2d, conv, x, y, w, workingHeight);
+			drawWorkingRow(g2d, conv, x, y + layout.height + workingGap, w, workingHeight);
 		}
 		g2d.setClip(oldClip);
-
 		drawScrollbar(g2d, vp, mx, my);
 		drawJumpToLatest(g2d, vp, mx, my, hits);
+	}
+
+	private record Transcript(List<MeasuredRow> rows, int height) {}
+	private record MeasuredRow(Row row, int gap, int height, Transcript log, int visibleHeight) {}
+
+	private Transcript measureTranscript(Graphics2D g, List<ChatMessage> messages, int width, int logLimit) {
+		List<Row> rows = groupToolRuns(messages);
+		List<MeasuredRow> measured = new ArrayList<>(rows.size());
+		int total = 0;
+		Row previous = null;
+		for (Row row : rows) {
+			ChatMessage m = row.message();
+			int height = row.isGroupHeader() ? toolRowHeight(g) : messageHeight(g, m, width);
+			int gap = previous == null ? 0 : gapBetween(previous, row);
+			Transcript log = null;
+			int visible = 0;
+			if (m != null && m.subagent != null && m.expanded) {
+				log = measureTranscript(g, m.subagent.visibleMessages(), width - GUTTER - LOG_RAIL, logLimit);
+				visible = Math.min(logLimit, log.height + 2 * LOG_PAD);
+			}
+			measured.add(new MeasuredRow(row, gap, height, log, visible));
+			total += gap + height + visible;
+			previous = row;
+		}
+		return new Transcript(measured, total);
+	}
+
+	private void drawRows(Graphics2D g, ChatViewport vp, Transcript layout, int x, int y, int width,
+			int mx, int my, List<ChatMarkdown.Hit> hits, List<MessageBox> boxes) {
+		Rectangle area = vp.area;
+		boolean mouseInChat = area.contains(mx, my);
+		List<ChatViewport> visibleLogs = new ArrayList<>();
+		for (MeasuredRow item : layout.rows) {
+			y += item.gap;
+			Row row = item.row;
+			Rectangle box = new Rectangle(x, y, width, item.height);
+			boolean visible = area.intersects(box);
+			if (row.isGroupHeader()) {
+				if (visible) drawGroupHeader(g, row, box, mx, my, hits);
+			} else {
+				ChatMessage message = row.message();
+				boxes.add(new MessageBox(message, box));
+				if (visible) {
+					boolean hover = mouseInChat && my >= y - 4 && my < y + item.height + 4;
+					drawMessage(g, message, box, hover, mx, my, hits);
+				}
+			}
+			y += item.height;
+			if (item.log != null) {
+				Rectangle body = new Rectangle(x, y, width, item.visibleHeight);
+				if (area.intersects(body)) {
+					SubagentLog log = row.message().subagent;
+					ChatViewport child = log.showingAccess ? log.accessView : log.viewport;
+					visibleLogs.add(child);
+					drawLog(g, child, item.log, body, mx, my, hits, boxes, !log.showingAccess);
+				}
+				y += item.visibleHeight;
+			}
+		}
+		vp.logs = visibleLogs;
+	}
+
+	private void drawLog(Graphics2D g, ChatViewport child, Transcript layout, Rectangle body, int mx, int my,
+			List<ChatMarkdown.Hit> hits, List<MessageBox> boxes, boolean liveLog) {
+		child.setArea(body);
+		child.measureContent(layout.height + 2 * LOG_PAD);
+		updateScroll(child);
+		Shape clip = g.getClip();
+		g.clip(body);
+		g.setColor(AgentStyle.ACCENT_BORDER);
+		g.fillRect(body.x + 9, body.y, 2, body.height);
+		int firstHit = hits.size(), firstBox = boxes.size();
+		drawRows(g, child, layout, body.x + GUTTER, body.y + LOG_PAD - Math.round(child.scrollPos),
+				body.width - GUTTER - LOG_RAIL, mx, my, hits, boxes);
+		drawScrollbar(g, child, mx, my);
+		if (liveLog) drawJumpToLatest(g, child, mx, my, hits);
+		Rectangle visible = g.getClipBounds();
+		g.setClip(clip);
+
+		// Clipping graphics alone would leave hidden links and tools clickable over adjacent cards.
+		hits.subList(firstHit, hits.size()).removeIf(hit -> !clipTo(hit.bounds, visible));
+		boxes.subList(firstBox, boxes.size()).removeIf(box -> !clipTo(box.bounds, visible));
+	}
+
+	private static boolean clipTo(Rectangle bounds, Rectangle visible) {
+		if (!visible.intersects(bounds)) return false;
+		if (!visible.contains(bounds)) bounds.setBounds(bounds.intersection(visible));
+		return true;
 	}
 
 	/** Eases the scroll position toward its target; follows the bottom when stuck to it. */
@@ -1384,24 +1540,24 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	private static void drawScrollbar(Graphics2D g2d, ChatViewport vp, int mx, int my) {
 		Rectangle area = vp.area;
-		if (vp.maxScrollOffset <= 0) {
+		if (vp.maxScrollOffset <= 0 || area.height < 32) {
 			vp.scrollThumb.setBounds(0, 0, 0, 0);
 			return;
 		}
 		int railY = area.y + 4;
 		int railH = area.height - 8;
-		int thumbH = Math.max(24, (railH * railH) / (railH + vp.maxScrollOffset));
+		int thumbH = Math.min(railH, Math.max(24, (railH * railH) / (railH + vp.maxScrollOffset)));
 		int thumbY = railY + Math.round(vp.scrollPos * (railH - thumbH) / Math.max(1, vp.maxScrollOffset));
 		int barX = area.x + area.width - 6;
 		vp.scrollThumb.setBounds(barX - 6, thumbY, 14, thumbH);
 		boolean active = vp.draggingScrollbar || vp.scrollThumb.contains(mx, my);
-		g2d.setColor(active ? Colors.lightgray : BUTTON_HOVER);
+		g2d.setColor(active ? SECONDARY_TEXT : AgentStyle.BORDER);
 		g2d.fillRoundRect(barX, thumbY, active ? 5 : 4, thumbH, 4, 4);
 	}
 
 	private void drawJumpToLatest(Graphics2D g2d, ChatViewport vp, int mx, int my, List<ChatMarkdown.Hit> hits) {
 		Rectangle area = vp.area;
-		if (vp.stickToBottom || vp.maxScrollOffset - vp.scrollPos < 24) {
+		if (area.height < 80 || vp.stickToBottom || vp.maxScrollOffset - vp.scrollPos < 24) {
 			return;
 		}
 		g2d.setFont(theme.small);
@@ -1411,10 +1567,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int h = 24;
 		Rectangle r = new Rectangle(area.x + (area.width - w) / 2, area.y + area.height - h - 10, w, h);
 		boolean hover = r.contains(mx, my);
-		g2d.setColor(hover ? INPUT_BACKGROUND : USER_BUBBLE);
-		g2d.fillRoundRect(r.x, r.y, r.width, r.height, h, h);
-		g2d.setColor(vp.unreadBelow ? Neu.neuColor : USER_BUBBLE_BORDER);
-		g2d.drawRoundRect(r.x, r.y, r.width, r.height, h, h);
+		AgentStyle.surface(g2d, r, h, vp.unreadBelow || hover ? NeuUI.accent() : AgentStyle.BORDER);
 		g2d.setColor(TEXT_COLOR);
 		Stroke old = g2d.getStroke();
 		g2d.setStroke(new BasicStroke(1.6f));
@@ -1425,7 +1578,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		g2d.drawLine(ax + 4, ay, ax, ay + 4);
 		g2d.setStroke(old);
 		g2d.drawString(text, r.x + 24, r.y + (h + fm.getAscent()) / 2 - 1);
-		hits.add(new ChatMarkdown.Hit(r, HIT_JUMP, null, null));
+		hits.add(new ChatMarkdown.Hit(r, HIT_JUMP, null, vp));
 	}
 
 	private void drawEmptyState(Graphics2D g2d, Rectangle area, int mx, int my, List<ChatMarkdown.Hit> hits) {
@@ -1439,7 +1592,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int cx = area.x + area.width / 2;
 
 		// Accent mark
-		g2d.setColor(Neu.neuColor);
+		g2d.setColor(NeuUI.accent());
 		g2d.fillOval(cx - 4, y - 16, 8, 8);
 
 		g2d.setFont(theme.heading);
@@ -1459,11 +1612,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int w = Math.min(area.width - 40, bodyFm.stringWidth(prompt) + 32);
 			Rectangle chip = new Rectangle(cx - w / 2, y, w, chipH);
 			boolean hover = chip.contains(mx, my);
-			g2d.setColor(hover ? USER_BUBBLE : Colors.black);
-			g2d.fillRoundRect(chip.x, chip.y, chip.width, chip.height, chipH, chipH);
-			g2d.setColor(hover ? Neu.neuColor : USER_BUBBLE_BORDER);
-			g2d.drawRoundRect(chip.x, chip.y, chip.width, chip.height, chipH, chipH);
-			g2d.setColor(hover ? TEXT_COLOR : new Color(0xC9D1D9));
+			AgentStyle.surface(g2d, chip, chipH, hover ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
+			g2d.setColor(hover ? TEXT_COLOR : SECONDARY_TEXT);
 			g2d.drawString(ellipsize(bodyFm, prompt, w - 32), chip.x + 16,
 					chip.y + (chipH + bodyFm.getAscent()) / 2 - 2);
 			hits.add(new ChatMarkdown.Hit(chip, HIT_CHIP, prompt, null));
@@ -1484,13 +1634,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		long now = System.currentTimeMillis();
 		int cy = y + h / 2;
 		boolean stopping = conv.isStopping();
-		drawSpinner(g2d, x + 7, cy, stopping ? Colors.orange : Neu.neuColor, now);
+		drawSpinner(g2d, x + 7, cy, stopping ? SECONDARY_TEXT : NeuUI.accent(), now);
 		g2d.setFont(theme.body);
 		FontMetrics fm = g2d.getFontMetrics();
 		int tx = x + GUTTER;
 		int baseline = cy + fm.getAscent() / 2 - 1;
 		String status = stopping ? "Stopping…" : "Working…";
-		g2d.setColor(stopping ? Colors.orange : TEXT_COLOR);
+		g2d.setColor(stopping ? SECONDARY_TEXT : TEXT_COLOR);
 		g2d.drawString(status, tx, baseline);
 		tx += fm.stringWidth(status + " ");
 		long started = conv.runStartedAt;
@@ -1512,6 +1662,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	// ------------------------------------------------------------------
 
 	private Kind kindOf(ChatMessage m) {
+		if (m.subagent != null) return Kind.SUBAGENT;
 		if (m.type != MessageType.TEXT) {
 			return Kind.INTERACTIVE;
 		}
@@ -1627,6 +1778,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		Kind kind = kindOf(m);
 		int line = g2d.getFontMetrics(theme.body).getHeight();
 		switch (kind) {
+		case SUBAGENT:
+			return g2d.getFontMetrics(theme.bold).getHeight() + g2d.getFontMetrics(theme.small).getHeight() + 20;
 		case USER: {
 			int inner = userBubbleMax(w) - USER_PAD_X * 2;
 			List<Rectangle> thumbs = thumbLayout(m.images, inner, MESSAGE_THUMB);
@@ -1687,6 +1840,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			List<ChatMarkdown.Hit> hits) {
 		Kind kind = kindOf(m);
 		switch (kind) {
+		case SUBAGENT:
+			drawSubagent(g2d, m, box, mx, my, hits);
+			break;
 		case USER:
 			drawUserMessage(g2d, m, box, hover, mx, my, hits);
 			break;
@@ -1711,6 +1867,87 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 	}
 
+	private void drawSubagent(Graphics2D g, ChatMessage m, Rectangle box, int mx, int my,
+			List<ChatMarkdown.Hit> hits) {
+		SubagentLog log = m.subagent;
+		FontMetrics bold = g.getFontMetrics(theme.bold);
+		FontMetrics small = g.getFontMetrics(theme.small);
+		int cy = box.y + 8 + bold.getHeight() / 2;
+		int left = box.x + 26, right = box.x + box.width - 10;
+		boolean hover = box.contains(mx, my);
+		AgentStyle.card(g, box, hover);
+		drawDisclosure(g, box.x + 12, cy, m.expanded, hover || m.expanded ? NeuUI.accent() : SECONDARY_TEXT);
+		g.setFont(theme.small);
+		ChatMessage.MessageState state = m.state;
+		boolean running = state == ChatMessage.MessageState.STREAMING;
+		boolean canStop = running && log.stop != null;
+		if (canStop) {
+			int width = small.stringWidth("Stop") + 18;
+			Rectangle stop = new Rectangle(right - width, cy - 10, width, 20);
+			boolean stopHover = stop.contains(mx, my);
+			AgentStyle.surface(g, stop, 10, stopHover ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
+			g.setColor(stopHover ? AgentStyle.ACCENT_TEXT : TEXT_COLOR);
+			g.drawString("Stop", stop.x + 9, NeuUI.baseline(small, cy));
+			hits.add(new ChatMarkdown.Hit(stop, HIT_STOP_CHILD, null, m));
+			right = stop.x - 10;
+		}
+		String status = switch (state) {
+		case COMPLETE -> "Completed";
+		case ERROR -> "Failed";
+		case CANCELLED -> "Cancelled";
+		default -> canStop ? "Running" : "Stopping";
+		};
+		long elapsed = log.elapsedMillis();
+		String time = elapsed < 1000 && !running ? elapsed + "ms" : formatElapsed(elapsed);
+		String duration = " · " + time;
+		right -= small.stringWidth(duration);
+		g.setColor(SECONDARY_TEXT);
+		g.drawString(duration, right, NeuUI.baseline(small, cy));
+		right -= small.stringWidth(status);
+		boolean failed = state == ChatMessage.MessageState.ERROR;
+		g.setColor(failed ? ERROR_COLOR : running ? AgentStyle.ACCENT_TEXT : SECONDARY_TEXT);
+		g.drawString(status, right, NeuUI.baseline(small, cy));
+		if (running || failed || state == ChatMessage.MessageState.COMPLETE) {
+			if (running) drawSpinner(g, right - 12, cy, NeuUI.accent(), System.currentTimeMillis());
+			else if (failed) drawCross(g, right - 12, cy, ERROR_COLOR);
+			else drawCheck(g, right - 12, cy, SUCCESS_COLOR);
+			right -= 22;
+		}
+		g.setColor(TEXT_COLOR);
+		g.setFont(theme.bold);
+		String title = "Subagent " + log.id;
+		g.drawString(title, left, NeuUI.baseline(bold, cy));
+		int modelX = left + bold.stringWidth(title) + 10;
+		g.setColor(SECONDARY_TEXT);
+		g.setFont(theme.small);
+		String metadata = log.model;
+		if (m.expanded) {
+			int calls = 0;
+			for (ChatMessage child : log.transcript.messages) if (child.isToolCall()) calls++;
+			metadata = calls + (calls == 1 ? " tool call" : " tool calls");
+		}
+		g.drawString(ellipsize(small, metadata, Math.max(0, right - modelX - 10)), modelX, NeuUI.baseline(small, cy));
+		int baseline = box.y + box.height - 8 - small.getDescent();
+		int textRight = box.x + box.width - 10;
+		Rectangle toggle = new Rectangle(box);
+		if (canStop) toggle.width -= small.stringWidth("Stop") + 28;
+		if (log.access != null) {
+			String label = log.showingAccess ? "Back to log"
+					: "Access · " + log.toolCount + (log.toolCount == 1 ? " tool" : " tools");
+			int width = small.stringWidth(label) + 12;
+			Rectangle button = new Rectangle(textRight - width, baseline - small.getAscent() - 2,
+					width, small.getHeight() + 4);
+			g.setColor(button.contains(mx, my) ? TEXT_COLOR : AgentStyle.ACCENT_TEXT);
+			g.drawString(label, button.x + 6, baseline);
+			hits.add(new ChatMarkdown.Hit(button, HIT_ACCESS, null, m));
+			textRight = button.x - 8;
+			toggle.width = button.x - box.x;
+		}
+		g.setColor(SECONDARY_TEXT);
+		g.drawString(ellipsize(small, m.expanded ? log.model : log.summary, textRight - left), left, baseline);
+		hits.add(new ChatMarkdown.Hit(toggle, HIT_SUBAGENT, null, m));
+	}
+
 	private void drawUserMessage(Graphics2D g2d, ChatMessage m, Rectangle box, boolean hover, int mx, int my,
 			List<ChatMarkdown.Hit> hits) {
 		int maxBubble = userBubbleMax(box.width);
@@ -1721,10 +1958,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int contentWidth = Math.max(hasText ? layout.contentWidth : 0, extentX(thumbs));
 		int bubbleWidth = Math.min(maxBubble, Math.max(40, contentWidth + USER_PAD_X * 2));
 		int bx = box.x + box.width - bubbleWidth;
-		g2d.setColor(USER_BUBBLE);
-		g2d.fillRoundRect(bx, box.y, bubbleWidth, box.height, 16, 16);
-		g2d.setColor(hover ? Colors.gray : USER_BUBBLE_BORDER);
-		g2d.drawRoundRect(bx, box.y, bubbleWidth, box.height, 16, 16);
+		Rectangle bubble = new Rectangle(bx, box.y, bubbleWidth, box.height);
+		AgentStyle.surface(g2d, bubble, 16, hover ? AgentStyle.HOVER_BORDER : AgentStyle.ACCENT_BORDER);
 		int textHeight = 0;
 		if (hasText) {
 			ChatMarkdown.draw(g2d, theme, layout, bx + USER_PAD_X, box.y + USER_PAD_Y, TEXT_COLOR, 0, 0, mx, my, hits,
@@ -1748,7 +1983,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		boolean streaming = m.state == ChatMessage.MessageState.STREAMING;
 		FontMetrics fm = g2d.getFontMetrics(theme.body);
 		int dotY = box.y + fm.getHeight() / 2;
-		Color accent = Neu.neuColor;
+		Color accent = NeuUI.accent();
 		if (streaming) {
 			int alpha = (int) (150 + 105 * Math.sin(now * 0.006));
 			accent = new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), Math.max(0, Math.min(255, alpha)));
@@ -1782,10 +2017,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	private void drawErrorMessage(Graphics2D g2d, ChatMessage m, Rectangle box, boolean hover, int mx, int my,
 			List<ChatMarkdown.Hit> hits) {
-		g2d.setColor(ERROR_CARD);
-		g2d.fillRoundRect(box.x, box.y, box.width, box.height, 12, 12);
-		g2d.setColor(new Color(ERROR_COLOR.getRed(), ERROR_COLOR.getGreen(), ERROR_COLOR.getBlue(), 160));
-		g2d.drawRoundRect(box.x, box.y, box.width, box.height, 12, 12);
+		AgentStyle.surface(g2d, box, 14, NeuUI.withAlpha(ERROR_COLOR, 0.65f));
 		FontMetrics fm = g2d.getFontMetrics(theme.body);
 		int cx = box.x + CARD_PAD + 6;
 		int cy = box.y + CARD_PAD + fm.getHeight() / 2;
@@ -1821,7 +2053,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (m.details == null || m.detailsVersion != m.version || m.renderedResult != result) {
 			m.detailsVersion = m.version;
 			m.renderedResult = result;
-			m.details = new ToolDetails(toolDetail(m), result, m.state == ChatMessage.MessageState.ERROR);
+			m.details = new ToolDetails(toolDetail(m), result, m.state == ChatMessage.MessageState.ERROR, m.toolInput);
 		}
 		return m.details;
 	}
@@ -1866,7 +2098,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		case STREAMING:
 		case SENDING:
 		case WAITING:
-			drawSpinner(g2d, box.x + 7, cy, Neu.neuColor, now);
+			drawSpinner(g2d, box.x + 7, cy, NeuUI.accent(), now);
 			break;
 		case ERROR:
 			drawCross(g2d, box.x + 7, cy, ERROR_COLOR);
@@ -1949,7 +2181,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				|| latest.state == ChatMessage.MessageState.WAITING;
 		int ix = tx + 7;
 		if (running) {
-			drawSpinner(g2d, ix, cy, thinking ? SECONDARY_TEXT : Neu.neuColor, System.currentTimeMillis());
+			drawSpinner(g2d, ix, cy, thinking ? SECONDARY_TEXT : NeuUI.accent(), System.currentTimeMillis());
 		} else if (thinking) {
 			g2d.setColor(FAINT_TEXT);
 			for (int i = 0; i < 3; i++) {
@@ -2043,13 +2275,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawInteractiveMessage(Graphics2D g2d, ChatMessage m, Rectangle box, int mx, int my,
 			List<ChatMarkdown.Hit> hits) {
 		boolean waiting = m.state == ChatMessage.MessageState.WAITING;
-		g2d.setColor(Colors.black);
-		g2d.fillRoundRect(box.x, box.y, box.width, box.height, 14, 14);
-		Stroke oldStroke = g2d.getStroke();
-		g2d.setStroke(new BasicStroke(waiting ? 1.6f : 1f));
-		g2d.setColor(waiting ? Neu.neuColor : USER_BUBBLE_BORDER);
-		g2d.drawRoundRect(box.x, box.y, box.width, box.height, 14, 14);
-		g2d.setStroke(oldStroke);
+		AgentStyle.surface(g2d, box, 14, waiting ? NeuUI.accent() : AgentStyle.BORDER);
 
 		ChatMarkdown.Layout layout = layoutFor(g2d, m, Kind.INTERACTIVE, box.width - CARD_PAD * 2);
 		ChatMarkdown.draw(g2d, theme, layout, box.x + CARD_PAD, box.y + CARD_PAD, TEXT_COLOR, 0, 0, mx, my, hits, m);
@@ -2061,8 +2287,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int buttonsY = y + 12;
 			m.confirmButtonBounds = new Rectangle(bx, buttonsY, 110, 28);
 			m.cancelButtonBounds = new Rectangle(bx + 110 + 10, buttonsY, 110, 28);
-			drawPillButton(g2d, m.confirmButtonBounds, "Confirm", SEND_BUTTON_COLOR, SEND_BUTTON_HOVER, mx, my);
-			drawPillButton(g2d, m.cancelButtonBounds, "Cancel", Colors.darkgray, BUTTON_HOVER, mx, my);
+			drawPillButton(g2d, m.confirmButtonBounds, "Confirm", NeuUI.ButtonStyle.PRIMARY, mx, my);
+			drawPillButton(g2d, m.cancelButtonBounds, "Cancel", NeuUI.ButtonStyle.SECONDARY, mx, my);
 		} else if (m.type == MessageType.ASK && waiting && !m.askHandled) {
 			g2d.setFont(theme.body);
 			g2d.setColor(SECONDARY_TEXT);
@@ -2070,8 +2296,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int buttonsY = y + 8 + fm.getHeight() + 6;
 			m.confirmButtonBounds = new Rectangle(bx, buttonsY, 110, 28);
 			m.cancelButtonBounds = new Rectangle(bx + 110 + 10, buttonsY, 110, 28);
-			drawPillButton(g2d, m.confirmButtonBounds, "Submit", SEND_BUTTON_COLOR, SEND_BUTTON_HOVER, mx, my);
-			drawPillButton(g2d, m.cancelButtonBounds, "Cancel", Colors.darkgray, BUTTON_HOVER, mx, my);
+			drawPillButton(g2d, m.confirmButtonBounds, "Submit", NeuUI.ButtonStyle.PRIMARY, mx, my);
+			drawPillButton(g2d, m.cancelButtonBounds, "Cancel", NeuUI.ButtonStyle.SECONDARY, mx, my);
 		} else {
 			m.confirmButtonBounds = null;
 			m.cancelButtonBounds = null;
@@ -2082,7 +2308,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				g2d.setFont(timeFont);
 				FontMetrics tfm = g2d.getFontMetrics();
 				String timeText = formatDuration(remaining);
-				g2d.setColor(remaining <= 5000 ? ERROR_COLOR : TYPING_INDICATOR);
+				g2d.setColor(remaining <= 5000 ? NeuUI.accent() : AgentStyle.ACCENT_TEXT);
 				g2d.drawString(timeText, box.x + (box.width - tfm.stringWidth(timeText)) / 2,
 						y + 8 + tfm.getAscent());
 			} else if (m.state == ChatMessage.MessageState.CANCELLED || m.state == ChatMessage.MessageState.ERROR) {
@@ -2094,15 +2320,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 	}
 
-	private void drawPillButton(Graphics2D g2d, Rectangle r, String text, Color color, Color hoverColor, int mx,
-			int my) {
-		boolean hover = r.contains(mx, my);
-		g2d.setColor(hover ? hoverColor : color);
-		g2d.fillRoundRect(r.x, r.y, r.width, r.height, r.height, r.height);
-		g2d.setFont(theme.body);
-		FontMetrics fm = g2d.getFontMetrics();
-		g2d.setColor(Colors.white);
-		g2d.drawString(text, r.x + (r.width - fm.stringWidth(text)) / 2, r.y + (r.height + fm.getAscent()) / 2 - 2);
+	private static void drawPillButton(Graphics2D g, Rectangle r, String text, NeuUI.ButtonStyle style, int mx, int my) {
+		NeuUI.button(g, r, text, style, r.contains(mx, my) ? 1f : 0f);
 	}
 
 	/**
@@ -2114,10 +2333,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int size = 20;
 		Rectangle copy = new Rectangle(anchorX - size, y, size, size);
 		boolean hover = copy.contains(mx, my);
-		g2d.setColor(hover ? INPUT_BACKGROUND : Colors.black);
-		g2d.fillRoundRect(copy.x, copy.y, copy.width, copy.height, 6, 6);
-		g2d.setColor(hover ? Colors.gray : USER_BUBBLE_BORDER);
-		g2d.drawRoundRect(copy.x, copy.y, copy.width, copy.height, 6, 6);
+		AgentStyle.surface(g2d, copy, 6, hover ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
 		g2d.setColor(hover ? TEXT_COLOR : SECONDARY_TEXT);
 		g2d.drawRoundRect(copy.x + 5, copy.y + 7, 7, 8, 2, 2);
 		g2d.drawRoundRect(copy.x + 8, copy.y + 4, 7, 8, 2, 2);
@@ -2146,7 +2362,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		g2d.setStroke(old);
 	}
 
-	private static void drawCheck(Graphics2D g2d, int cx, int cy, Color color) {
+	static void drawCheck(Graphics2D g2d, int cx, int cy, Color color) {
 		Stroke old = g2d.getStroke();
 		g2d.setStroke(new BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
 		g2d.setColor(color);
@@ -2202,16 +2418,15 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void drawComposer(Graphics2D g2d, int mx, int my) {
 		Rectangle r = composerRect;
 		boolean asking = hasPendingAsk();
-		Stroke oldStroke = g2d.getStroke();
-		NeuUI.input(g2d, r, asking ? 1f : isFocused() ? 0.6f : 0f, false);
-		g2d.setStroke(oldStroke);
+		AgentStyle.surface(g2d, r, NeuUI.CONTROL_ARC,
+				asking ? NeuUI.accent() : isFocused() ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
 
 		for (int i = 0; i < attachmentBounds.size() && i < attachments.size(); i++) {
 			Rectangle thumb = attachmentBounds.get(i);
 			drawThumbnail(g2d, attachments.get(i), thumb, thumb.contains(mx, my));
 			Rectangle x = attachmentRemoveBounds.get(i);
 			boolean hoverX = x.contains(mx, my);
-			g2d.setColor(hoverX ? CLEAR_BUTTON_COLOR : new Color(0, 0, 0, 190));
+			g2d.setColor(hoverX ? NeuUI.accent() : new Color(0, 0, 0, 190));
 			g2d.fillOval(x.x, x.y, x.width, x.height);
 			drawCross(g2d, x.x + x.width / 2, x.y + x.height / 2, Colors.white);
 		}
@@ -2233,7 +2448,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int railH = inputTextRect.height;
 			int thumbH = Math.max(12, (railH * railH) / (railH + maxInputScrollOffset));
 			int thumbY = inputTextRect.y + (inputScrollOffset * (railH - thumbH)) / maxInputScrollOffset;
-			g2d.setColor(BUTTON_HOVER);
+			g2d.setColor(AgentStyle.BORDER);
 			g2d.fillRoundRect(r.x + r.width - 7, thumbY, 3, thumbH, 3, 3);
 		}
 
@@ -2251,16 +2466,15 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		} else {
 			hint = "@ projects  ·  / commands  ·  snip or drop files  ·  shift+enter new line";
 		}
-		g2d.setColor(historyIndex != -1 ? TYPING_INDICATOR : FAINT_TEXT);
+		g2d.setColor(historyIndex != -1 ? AgentStyle.ACCENT_TEXT : FAINT_TEXT);
 		g2d.drawString(ellipsize(sfm, hint, hintRight - r.x - INPUT_PAD_X), r.x + INPUT_PAD_X, hintBaseline);
 
 		drawSnipButton(g2d, mx, my);
 		if (stopButton.width > 0) {
 			boolean stopping = conversation.isStopping();
 			boolean hover = stopButton.contains(mx, my);
-			g2d.setColor(stopping ? Colors.orange : hover ? Colors.red : Colors.darkred);
-			g2d.fillOval(stopButton.x, stopButton.y, stopButton.width, stopButton.height);
-			g2d.setColor(Colors.white);
+			AgentStyle.surface(g2d, stopButton, stopButton.height, hover ? NeuUI.accent() : AgentStyle.ACCENT_BORDER);
+			g2d.setColor(stopping ? SECONDARY_TEXT : NeuUI.accent());
 			int cx = stopButton.x + stopButton.width / 2;
 			int cy = stopButton.y + stopButton.height / 2;
 			g2d.fillRoundRect(cx - 5, cy - 5, 10, 10, 3, 3);
@@ -2315,7 +2529,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		Graphics2D g = (Graphics2D) g2d.create();
 		try {
 			RoundRectangle2D shape = new RoundRectangle2D.Float(r.x, r.y, r.width, r.height, 10, 10);
-			g.setColor(INPUT_BACKGROUND);
+			g.setColor(NeuUI.PANEL);
 			g.fill(shape);
 			if (thumb != null) {
 				g.clip(shape);
@@ -2337,7 +2551,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				g.drawString(label, r.x + (r.width - fm.stringWidth(label)) / 2,
 						r.y + (r.height + fm.getAscent()) / 2 - 2);
 			}
-			g.setColor(hover ? Colors.gray : USER_BUBBLE_BORDER);
+			g.setColor(hover ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
 			g.draw(shape);
 		} finally {
 			g.dispose();
@@ -2363,7 +2577,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		Graphics2D g = (Graphics2D) g2d.create();
 		try {
 			RoundRectangle2D shape = new RoundRectangle2D.Float(r.x, r.y, r.width, r.height, 10, 10);
-			g.setColor(INPUT_BACKGROUND);
+			g.setColor(NeuUI.PANEL);
 			g.fill(shape);
 			g.clip(shape);
 			int pad = Math.max(6, r.height / 8);
@@ -2371,11 +2585,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int bx = r.x + pad;
 			int by = r.y + (r.height - badge) / 2;
 			String type = file.isDirectory() ? "DIR" : fileTypeLabel(file);
-			g.setColor(fileTypeColor(file));
-			g.fillRoundRect(bx, by, badge, badge, 8, 8);
+			AgentStyle.surface(g, new Rectangle(bx, by, badge, badge), 8, AgentStyle.ACCENT_BORDER);
 			g.setFont(theme.small.deriveFont(Font.BOLD, Math.max(8f, Math.min(11f, badge / 3.2f))));
 			FontMetrics bfm = g.getFontMetrics();
-			g.setColor(Colors.white);
+			g.setColor(AgentStyle.ACCENT_TEXT);
 			g.drawString(type, bx + (badge - bfm.stringWidth(type)) / 2, by + (badge + bfm.getAscent()) / 2 - 2);
 
 			int tx = bx + badge + pad;
@@ -2392,7 +2605,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				g.drawString(ellipsize(fm, detail, textWidth), tx, nameY + fm.getHeight());
 			}
 			g.setClip(g2d.getClip());
-			g.setColor(hover ? Colors.gray : USER_BUBBLE_BORDER);
+			g.setColor(hover ? AgentStyle.HOVER_BORDER : AgentStyle.BORDER);
 			g.draw(shape);
 		} finally {
 			g.dispose();
@@ -2404,10 +2617,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		Graphics2D g = (Graphics2D) g2d.create();
 		try {
 			g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-			g.setColor(new Color(BACKGROUND_COLOR.getRed(), BACKGROUND_COLOR.getGreen(), BACKGROUND_COLOR.getBlue(), 215));
+			g.setColor(NeuUI.withAlpha(NeuUI.PANEL, 0.84f));
 			g.fillRect(0, 0, width, height);
 			int inset = PADDING;
-			g.setColor(Neu.neuColor);
+			g.setColor(NeuUI.accent());
 			g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 10f,
 					new float[] { 8f, 6f }, 0f));
 			g.drawRoundRect(inset, inset, width - inset * 2, height - inset * 2, 16, 16);
@@ -2438,22 +2651,6 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return ext.length() > 4 ? ext.substring(0, 4) : ext;
 	}
 
-	private static Color fileTypeColor(File file) {
-		if (file.isDirectory()) {
-			return new Color(0x6E7681);
-		}
-		return switch (extensionOf(file)) {
-		case "pdf" -> new Color(0xC2413B);
-		case "doc", "docx", "rtf", "odt", "pages" -> new Color(0x2F6FD0);
-		case "xls", "xlsx", "csv", "tsv", "ods", "numbers" -> new Color(0x2E8B57);
-		case "ppt", "pptx", "key", "odp" -> new Color(0xD0742F);
-		case "mp4", "m4v", "mov", "mkv", "webm", "avi", "mpg", "mpeg" -> new Color(0x8A4FD0);
-		case "wav", "ogg", "mp3", "flac", "m4a", "mid", "midi" -> new Color(0xC23B8A);
-		case "neu" -> Neu.neuColor;
-		default -> new Color(0x57606A);
-		};
-	}
-
 	/** "PDF · 2.4 MB", "Folder"… */
 	private static String fileDetail(File file) {
 		if (file.isDirectory()) {
@@ -2481,12 +2678,12 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	/** True when a picture can be made for the file: an image, a video frame, a waveform or a 3D model. */
 	private static boolean previewable(File file) {
-		return file.isFile() && (isImageFile(file) || DynamicPreview.supportedPath(file.toPath()));
+		return file.isFile() && DynamicPreview.supportedPath(file.toPath());
 	}
 
 	/** True when the file is drawn as a card rather than a picture. */
 	private boolean showsAsCard(File file) {
-		return !previewable(file) || thumbnailsFailed.contains(file) && !isImageFile(file);
+		return !previewable(file) || thumbnailsFailed.contains(file) && !DynamicPreview.imagePath(file.toPath());
 	}
 
 	/**
@@ -2549,26 +2746,18 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (cached != null || !thumbnailsRequested.add(image)) {
 			return cached;
 		}
-		Thread loader = new Thread(() -> {
-			BufferedImage full = null;
+		ChatMedia.runAsync(() -> {
 			try {
-				if (isImageFile(image)) {
-					full = ImageIO.read(image);
-				} else if (previewable(image)) {
-					// Video frames, waveforms and model renders, as the project panel shows them.
-					full = DynamicPreview.thumbnail(image.toPath(), THUMB_MAX_SIDE, 0);
+				BufferedImage thumb = DynamicPreview.thumbnail(image.toPath(), THUMB_MAX_SIDE, 0);
+				if (thumb != null) {
+					thumbnails.put(image, thumb);
+					return;
 				}
 			} catch (Throwable e) {
 				// Drawn as a placeholder, or as a file card.
 			}
-			if (full != null) {
-				thumbnails.put(image, scaleDown(full, THUMB_MAX_SIDE));
-			} else {
-				thumbnailsFailed.add(image);
-			}
-		}, "Chat-Thumbnail");
-		loader.setDaemon(true);
-		loader.start();
+			thumbnailsFailed.add(image);
+		});
 		return null;
 	}
 
@@ -2636,7 +2825,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		case SPAN_QUERY:
 			return MENTION_QUERY;
 		case SPAN_COMMAND:
-			return TYPING_INDICATOR;
+			return AgentStyle.ACCENT_TEXT;
 		case SPAN_CODE:
 			return ChatMarkdown.CODE_TEXT;
 		default:
@@ -2655,9 +2844,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int lineHeight = fm.getHeight();
 		int caretLine = caretVisualLine(wrappedLines);
 		byte[][] spans = new byte[inputLines.size()][];
-		Color accent = Neu.neuColor;
-		Color badgeFill = new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), 45);
-		Color badgeBorder = new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), 150);
+		Color accent = NeuUI.accent();
 
 		for (int i = 0; i < wrappedLines.size(); i++) {
 			WrappedLine wl = wrappedLines.get(i);
@@ -2684,9 +2871,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				}
 				int x1 = tr.x + fm.stringWidth(original.substring(wl.startColumn, c));
 				int x2 = tr.x + fm.stringWidth(original.substring(wl.startColumn, end));
-				g2d.setColor(badgeFill);
-				g2d.fillRoundRect(x1 - 1, y + 1, x2 - x1 + 2, lineHeight - 2, 6, 6);
-				g2d.setColor(badgeBorder);
+				g2d.setColor(AgentStyle.ACCENT_BORDER);
 				g2d.drawRoundRect(x1 - 1, y + 1, x2 - x1 + 2, lineHeight - 2, 6, 6);
 				c = end;
 			}
@@ -2712,7 +2897,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			if (isFocused() && cursorBlink && i == caretLine) {
 				int col = Math.max(0, Math.min(cursorColumn - wl.startColumn, wl.text.length()));
 				int caretX = tr.x + fm.stringWidth(wl.text.substring(0, col));
-				g2d.setColor(Colors.white);
+				g2d.setColor(accent);
 				g2d.fillRect(caretX, y + 2, 2, lineHeight - 4);
 			}
 		}
@@ -2823,7 +3008,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			if (lineBreakSelected) {
 				selectionWidth += fm.charWidth(' ');
 			}
-			g2d.setColor(SELECTION_COLOR);
+			g2d.setColor(NeuUI.withAlpha(NeuUI.accent(), 0.38f));
 			g2d.fillRect(selectionX, y + 1, selectionWidth, fm.getHeight() - 2);
 		}
 	}
@@ -2844,10 +3029,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		suggestionRect = r;
 		suggestionRowBounds.clear();
 
-		g2d.setColor(new Color(0x0D1117));
-		g2d.fillRoundRect(r.x, r.y, r.width, r.height, 12, 12);
-		g2d.setColor(USER_BUBBLE_BORDER);
-		g2d.drawRoundRect(r.x, r.y, r.width, r.height, 12, 12);
+		AgentStyle.popup(g2d, r);
 
 		g2d.setFont(theme.small);
 		g2d.setColor(SECONDARY_TEXT);
@@ -2874,14 +3056,14 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			if (selected) {
 				g2d.setColor(BUTTON_HOVER);
 				g2d.fillRoundRect(row.x, row.y + 1, row.width, row.height - 2, 8, 8);
-				g2d.setColor(Neu.neuColor);
+				g2d.setColor(NeuUI.accent());
 				g2d.fillRoundRect(row.x, row.y + 6, 3, row.height - 12, 3, 3);
 			}
 			int baseline = row.y + (row.height + body.getAscent()) / 2 - 2;
 			int tx = row.x + 12;
 			if (s.command() != null) {
 				g2d.setFont(theme.bold);
-				g2d.setColor(TYPING_INDICATOR);
+				g2d.setColor(AgentStyle.ACCENT_TEXT);
 				String name = "/" + s.command().name;
 				g2d.drawString(name, tx, baseline);
 				tx += Math.max(80, g2d.getFontMetrics().stringWidth(name) + 16);
@@ -2916,7 +3098,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			int railH = rows * SUGGESTION_ROW_HEIGHT;
 			int thumbH = Math.max(16, railH * rows / suggestions.size());
 			int thumbY = railY + (railH - thumbH) * suggestionScroll / Math.max(1, suggestions.size() - rows);
-			g2d.setColor(BUTTON_HOVER);
+			g2d.setColor(AgentStyle.BORDER);
 			g2d.fillRoundRect(r.x + r.width - 6, thumbY, 3, thumbH, 3, 3);
 		}
 
@@ -2969,11 +3151,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int w = fm.stringWidth(text) + 24;
 		int h = fm.getHeight() + 10;
 		int x = composerRect.x + (composerRect.width - w) / 2;
-		int y = composerRect.y - h - 10;
+		int y = view.area.y + view.area.height - h;
 		int alpha = (int) Math.min(255, remaining / 2);
-		g2d.setColor(new Color(0x21, 0x26, 0x2D, alpha));
+		g2d.setColor(NeuUI.withAlpha(NeuUI.PANEL, alpha / 255f));
 		g2d.fillRoundRect(x, y, w, h, h, h);
-		g2d.setColor(new Color(TEXT_COLOR.getRed(), TEXT_COLOR.getGreen(), TEXT_COLOR.getBlue(), alpha));
+		g2d.setColor(NeuUI.withAlpha(AgentStyle.ACCENT_BORDER, alpha / 255f));
+		g2d.drawRoundRect(x, y, w, h, h, h);
+		g2d.setColor(NeuUI.withAlpha(TEXT_COLOR, alpha / 255f));
 		g2d.drawString(text, x + 12, y + (h + fm.getAscent()) / 2 - 1);
 	}
 
@@ -3144,6 +3328,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	}
 
 	public ClaudeConfigProfile getSelectedClaudeConfig() {
+		// A restored tab may use a different account from the last active tab.
+		// Only select a profile still configured by the user.
+		if (isClaudeConfigLocked()) {
+			for (ClaudeConfigProfile profile : claudeConfigProfiles) {
+				if (isSessionConfig(profile)) return profile;
+			}
+		}
 		ClaudeConfigProfile selected = findClaudeConfig(selectedClaudeConfigId);
 		return selected == null ? ClaudeConfigProfile.DEFAULT : selected;
 	}
@@ -3249,12 +3440,12 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (isDragging) {
 			dragSelectTo(mouse);
 		}
-		if (view.draggingScrollbar) {
-			int railH = view.area.height - 8;
-			int travel = Math.max(1, railH - view.scrollThumb.height);
-			view.stickToBottom = false;
-			view.scrollTarget = Math.max(0, Math.min(view.maxScrollOffset,
-					scrollDragStartPos + (mouse.y - scrollDragStartY) * (float) view.maxScrollOffset / travel));
+		ChatViewport drag = draggedViewport;
+		if (drag != null) {
+			int travel = Math.max(1, drag.area.height - 8 - drag.scrollThumb.height);
+			drag.stickToBottom = false;
+			drag.scrollTarget = Math.clamp(scrollDragStartPos
+					+ (mouse.y - scrollDragStartY) * (float) drag.maxScrollOffset / travel, 0, drag.maxScrollOffset);
 		}
 
 		// Hovering a suggestion row selects it, but only when the mouse actually moves,
@@ -3316,8 +3507,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (suggestionsOpen && suggestionRect != null && suggestionRect.contains(p)) {
 			return HAND_CURSOR;
 		}
-		if (modelButton.contains(p) || claudeConfigButton.contains(p) || thinkingButton.contains(p)
-				|| newChatButton.contains(p)
+		if (modelButton.contains(p) || subagentButton.contains(p) || claudeConfigButton.contains(p) || thinkingButton.contains(p)
+				|| newChatButton.contains(p) || conversation.checklist.bounds.contains(p)
 				|| sendButton.contains(p) || stopButton.contains(p) || snipButton.contains(p)
 				|| attachmentAt(p) >= 0 || hitAt(p) != null || isOverConfirmButtons(p)) {
 			return HAND_CURSOR;
@@ -3337,7 +3528,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				continue;
 			}
 			// Content scrolled under the toolbar or composer is not clickable.
-			if (hit.owner instanceof ChatMessage && !view.area.contains(p)) {
+			if ((hit.owner instanceof ChatMessage || hit.owner instanceof ChatViewport) && !view.area.contains(p)) {
 				continue;
 			}
 			return hit;
@@ -3399,16 +3590,18 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 
 		if (modelDropdownOpen) {
-			if (!modelButton.contains(p)) {
+			if (modelDropdownRect != null && modelDropdownRect.contains(p)) {
 				for (ModelItem item : modelDropdownItems) {
-					if (!item.header && item.bounds != null && item.bounds.contains(p)) {
-						selectedModel = item.provider + ":" + item.model;
-						saveModel(selectedModel);
-						if (callback != null) {
-							callback.onModelChanged(selectedModel);
-						}
-						break;
+					if (!item.bounds().contains(p)) continue;
+					if (choosingSubagent) {
+						subagentModel = item.id();
+						saveModel(SUBAGENT_MODEL_KEY, subagentModel);
+					} else {
+						selectedModel = item.id();
+						saveModel(SELECTED_MODEL_KEY, selectedModel);
+						if (callback != null) callback.onModelChanged(selectedModel);
 					}
+					break;
 				}
 			}
 			modelDropdownOpen = false;
@@ -3453,9 +3646,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			return;
 		}
 
-		if (modelButton.contains(p)) {
-			modelDropdownOpen = true;
-			refreshOllamaModelsAsync();
+		if (modelButton.contains(p) || subagentButton.contains(p)) {
+			openModelDropdown(subagentButton.contains(p));
 			return;
 		}
 		if (thinkingButton.contains(p)) {
@@ -3467,9 +3659,15 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			return;
 		}
 		if (newChatButton.contains(p)) {
-			if (!messages.isEmpty()) {
-				clearChat();
+			if (canUndoNewChat()) {
+				undoNewChat();
+			} else if (!messages.isEmpty()) {
+				requestNewChat();
 			}
+			return;
+		}
+		if (conversation.checklist.bounds.contains(p)) {
+			conversation.checklist.toggle();
 			return;
 		}
 		if (stopButton.contains(p)) {
@@ -3496,10 +3694,12 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			}
 			return;
 		}
-		if (view.scrollThumb.width > 0 && view.scrollThumb.contains(p)) {
-			view.draggingScrollbar = true;
+		ChatViewport scroll = view.at(p.x, p.y);
+		if (scroll.scrollThumb.contains(p)) {
+			draggedViewport = scroll;
+			scroll.draggingScrollbar = true;
 			scrollDragStartY = p.y;
-			scrollDragStartPos = view.scrollPos;
+			scrollDragStartPos = scroll.scrollPos;
 			return;
 		}
 		if (handleConfirmButtonsClick(p)) {
@@ -3542,6 +3742,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	private void handleHit(ChatMarkdown.Hit hit, ChatViewport viewport) {
 		ChatMessage owner = hit.owner instanceof ChatMessage ? (ChatMessage) hit.owner : null;
+		if (owner != null) viewport = viewport.at(hit.bounds.getCenterX(), hit.bounds.getCenterY());
 		switch (hit.kind) {
 		case ChatMarkdown.HIT_LINK:
 			if (callback != null && hit.payload != null) {
@@ -3579,6 +3780,19 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				if (owner.expanded && owner.isToolCall()) viewport.revealExpansion(hit.bounds);
 			}
 			break;
+		case HIT_STOP_CHILD:
+			owner.subagent.requestStop();
+			break;
+		case HIT_ACCESS:
+			owner.subagent.showingAccess = !owner.subagent.showingAccess;
+			owner.expanded = true;
+			viewport.revealExpansion(hit.bounds);
+			break;
+		case HIT_SUBAGENT:
+			owner.subagent.showingAccess = false;
+			owner.expanded = !owner.expanded;
+			if (owner.expanded) viewport.revealExpansion(hit.bounds);
+			break;
 		case HIT_GROUP:
 			if (owner != null) {
 				owner.groupExpanded = !owner.groupExpanded;
@@ -3590,7 +3804,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			Display.setFocused(this);
 			break;
 		case HIT_JUMP:
-			jumpToLatest();
+			ChatViewport target = (ChatViewport) hit.owner;
+			target.scrollTarget = target.maxScrollOffset;
+			target.unreadBelow = false;
 			break;
 		case HIT_IMAGE:
 			if (callback != null) {
@@ -3610,11 +3826,6 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			}
 		}
 		return -1;
-	}
-
-	private void jumpToLatest() {
-		view.scrollTarget = view.maxScrollOffset;
-		view.unreadBelow = false;
 	}
 
 	/** Extends the selection to the mouse while dragging, scrolling the input at its edges. */
@@ -3737,7 +3948,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	@Override
 	public void onMouseUp(Vector2D mouse, ButtonType button) {
 		isDragging = false;
-		view.draggingScrollbar = false;
+		if (draggedViewport != null) {
+			draggedViewport.draggingScrollbar = false;
+			draggedViewport = null;
+		}
 		if (button == ButtonType.LEFT && isHovered()) {
 			ChatMessage clickedMessage = messageAt(relative(mouse));
 			if (clickedMessage != null && callback != null) {
@@ -3779,12 +3993,16 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			suggestionScroll = Math.max(0, Math.min(maxScroll, suggestionScroll - amount));
 			return;
 		}
+		if (conversation.checklist.bounds.contains(p)) {
+			conversation.checklist.scroll(amount);
+			return;
+		}
 		if (composerRect.contains(p)) {
 			int step = inputFm == null ? 20 : inputFm.getHeight();
 			inputScrollOffset = Math.max(0, Math.min(maxInputScrollOffset, inputScrollOffset - amount * step));
 			return;
 		}
-		scrollChatBy(-amount * SCROLL_STEP);
+		view.scrollAt(p, -amount * SCROLL_STEP);
 	}
 
 	/** Scrolls the chat by {@code pixels} (positive is down), leaving follow mode when moving up. */
@@ -3981,9 +4199,16 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			}
 			break;
 
+		case KeyEvent.VK_J:
+			if (command && shift && !conversation.checklist.bounds.isEmpty()) {
+				conversation.checklist.toggle();
+				e.consume();
+			}
+			break;
+
 		case KeyEvent.VK_L:
 			if (command) {
-				clearChat();
+				requestNewChat();
 			}
 			break;
 
@@ -4197,7 +4422,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private void runCommand(SlashCommand command) {
 		switch (command) {
 		case NEW:
-			clearChat();
+			requestNewChat();
 			break;
 		case STOP:
 			if (conversation.isRunning()) {
@@ -4208,8 +4433,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			}
 			break;
 		case MODEL:
-			modelDropdownOpen = true;
-			refreshOllamaModelsAsync();
+			openModelDropdown(false);
 			break;
 		case COPY: {
 			for (int i = messages.size() - 1; i >= 0; i--) {
@@ -4235,6 +4459,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 					+ "what you mean; paste an image to attach it too.\n"
 					+ "- Enter sends, Shift+Enter adds a line, Up recalls earlier messages.\n"
 					+ "- Esc dismisses suggestions, clears the input, or stops a running agent.\n"
+					+ "- Click the progress bar or press Cmd/Ctrl+Shift+J to toggle the checklist.\n"
 					+ "- Click a tool call to see its arguments and result; click a project badge to open it.");
 			ChatMessage message = conversation.getMessage(id);
 			if (message != null) {
@@ -4350,9 +4575,12 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		private String draft = "";
 		/** Snips attached to the unsent draft. */
 		final List<File> draftImages = new CopyOnWriteArrayList<>();
+		volatile AgentChecklist checklist = new AgentChecklist();
 		private volatile boolean running;
 		private volatile boolean stopping;
 		private volatile long runStartedAt;
+		/** The chat replaced by the last new chat, kept until a message is sent so it can be undone. */
+		private volatile ClearedChat beforeNewChat;
 
 		private Conversation(AIChatDisplay owner) {
 			this.owner = owner;
@@ -4366,6 +4594,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		/** Marks a run as started or finished; finishing also clears the stop request. */
 		public void setRunning(boolean running) {
 			if (running && !this.running) {
+				checklist = new AgentChecklist();
 				runStartedAt = System.currentTimeMillis();
 			}
 			this.running = running;
@@ -4381,6 +4610,18 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 		public void setStopping(boolean stopping) {
 			this.stopping = stopping;
+		}
+
+		ChatMessage addSubagent(int id, String model, String task, Map<String, List<String>> access, Runnable stop) {
+			ChatMessage card = new ChatMessage(nextId(), ChatMessage.MessageRole.SYSTEM,
+					"Subagent " + id + " · " + model, ChatMessage.MessageState.STREAMING);
+			card.exportable = false;
+			Conversation transcript = new Conversation(owner);
+			transcript.addMessage(ChatMessage.MessageRole.USER, task);
+			card.subagent = new SubagentLog(card, id, model, transcript, stop, -1, access);
+			messages.add(card);
+			follow(false);
+			return card;
 		}
 
 		public boolean isEmpty() {
@@ -4531,6 +4772,134 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			}
 		}
 
+		/** Immutable copies for the session writer. Tool previews stay out of model context. */
+		private record SavedSubagent(int id, String model, long elapsed, List<SavedMessage> messages,
+				Map<String, List<String>> access) {}
+		private record SavedTool(String input, String output, List<File> attachments, String folder) {}
+
+		private record SavedMessage(String id, ChatMessage.MessageRole role, String content,
+				ChatMessage.MessageState state, long timestamp, boolean exportable, List<File> images,
+				SavedSubagent subagent, SavedTool tool) {
+			JSONObject json() {
+				JSONObject value = new JSONObject().put("id", id).put("role", role.name()).put("content", content)
+						.put("state", state.name()).put("timestamp", timestamp).put("exportable", exportable);
+				if (!images.isEmpty()) value.put("images", filePaths(images));
+				if (subagent != null) {
+					JSONArray rows = new JSONArray();
+					for (SavedMessage message : subagent.messages) rows.put(message.json());
+					JSONObject child = new JSONObject().put("id", subagent.id).put("model", subagent.model)
+							.put("elapsed", subagent.elapsed).put("messages", rows);
+					if (subagent.access != null) child.put("access", new JSONObject(subagent.access));
+					value.put("subagent", child);
+				}
+				if (tool != null) {
+					value.put("tool", new JSONObject().put("input", tool.input).put("output", tool.output)
+							.put("attachments", filePaths(tool.attachments)).put("folder", tool.folder));
+				}
+				return value;
+			}
+		}
+
+		public record Snapshot(List<SavedMessage> messages, String draft, List<File> attachments,
+				String configDir, String configLabel, boolean interrupted) {
+			public boolean empty() {
+				return messages.isEmpty() && draft.isEmpty() && attachments.isEmpty() && configDir == null;
+			}
+
+			public JSONObject json() {
+				JSONArray rows = new JSONArray();
+				for (SavedMessage message : messages) rows.put(message.json());
+				return new JSONObject().put("messages", rows).put("draft", draft)
+						.put("attachments", filePaths(attachments)).put("configDir", configDir)
+						.put("configLabel", configLabel).put("interrupted", interrupted);
+			}
+		}
+
+		/** Keep the original mention text. exportMessages expands it for the current project at send time. */
+		public Snapshot snapshot() {
+			return new Snapshot(savedMessages(false), owner.conversation == this ? owner.getInputText() : draft,
+					List.copyOf(draftImages), claudeConfigDir, claudeConfigLabel, running);
+		}
+
+		private List<SavedMessage> savedMessages(boolean nested) {
+			List<SavedMessage> rows = new ArrayList<>();
+			for (ChatMessage m : messages) {
+				if (m.thinking || m.type == MessageType.COUNTDOWN || m.type == MessageType.CONFIRM) continue;
+				SubagentLog log = m.subagent;
+				SavedSubagent child = log == null ? null : new SavedSubagent(log.id, log.model,
+						log.elapsedMillis(), log.transcript.savedMessages(true), log.access);
+				SavedTool tool = null;
+				if (nested && m.isToolCall()) {
+					ToolDetails.Result result = m.toolResult;
+					tool = new SavedTool(m.toolInput, result == null ? null : result.text(),
+							result == null ? List.of() : result.attachments(),
+							result == null || result.folder() == null ? null : result.folder().toString());
+				}
+				rows.add(new SavedMessage(m.id, m.role, m.content, m.state, m.timestamp, m.exportable, m.images, child, tool));
+			}
+			return List.copyOf(rows);
+		}
+
+		/** Loads an idle tab. Callbacks, tool handles and credentials belong to the old process. */
+		public void restore(JSONObject saved, AgentSession session) {
+			List<ChatMessage> restored = restoreMessages(saved.getJSONArray("messages"), false);
+			String config = saved.optString("configDir", null);
+			if (config != null) session.bind(config);
+			claudeConfigDir = config;
+			claudeConfigLabel = saved.optString("configLabel", "Default");
+			draft = saved.optString("draft");
+			draftImages.addAll(readFiles(saved.optJSONArray("attachments")));
+			messages.addAll(restored);
+			if (saved.optBoolean("interrupted")) {
+				ChatMessage notice = new ChatMessage(nextId(), ChatMessage.MessageRole.SYSTEM,
+						"Neu closed during this reply. Send a message to continue.");
+				notice.exportable = false;
+				messages.add(notice);
+			}
+		}
+
+		private List<ChatMessage> restoreMessages(JSONArray rows, boolean nested) {
+			List<ChatMessage> restored = new ArrayList<>();
+			for (int i = 0; i < rows.length(); i++) {
+				ChatMessage m = readMessage(rows.getJSONObject(i), i);
+				switch (m.state) {
+				case SENDING, STREAMING, WAITING -> m.state = ChatMessage.MessageState.CANCELLED;
+				default -> {}
+				}
+				JSONObject child = rows.getJSONObject(i).optJSONObject("subagent");
+				if (!nested && child != null) {
+					Conversation transcript = new Conversation(owner);
+					transcript.messages.addAll(restoreMessages(child.getJSONArray("messages"), true));
+					m.exportable = false;
+					JSONObject savedAccess = child.optJSONObject("access");
+					Map<String, List<String>> access = null;
+					if (savedAccess != null) {
+						access = new LinkedHashMap<>();
+						for (String server : savedAccess.keySet().stream().sorted().toList()) {
+							JSONArray names = savedAccess.getJSONArray(server);
+							List<String> tools = new ArrayList<>();
+							for (int j = 0; j < names.length(); j++) tools.add(names.getString(j));
+							access.put(server, List.copyOf(tools));
+						}
+					}
+					m.subagent = new SubagentLog(m, child.getInt("id"), child.getString("model"), transcript,
+							null, Math.max(0, child.optLong("elapsed")), access);
+				}
+				JSONObject tool = rows.getJSONObject(i).optJSONObject("tool");
+				if (nested && tool != null) {
+					m.toolInput = tool.optString("input", null);
+					if (tool.has("output")) {
+						String text = tool.getString("output");
+						m.toolResult = new ToolDetails.Result(text, ToolDetails.json(text),
+								readFiles(tool.optJSONArray("attachments")),
+								tool.has("folder") ? Path.of(tool.getString("folder")) : null, null);
+					}
+				}
+				restored.add(m);
+			}
+			return restored;
+		}
+
 		/**
 		 * The chatlog sent to the agent as context: role and content of exportable
 		 * messages, with {@code @project} mentions in user turns resolved to paths
@@ -4558,14 +4927,20 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		}
 	}
 
+	private static JSONArray filePaths(List<File> files) {
+		JSONArray paths = new JSONArray();
+		for (File file : files) paths.put(file.getAbsolutePath());
+		return paths;
+	}
+
+	private static List<File> readFiles(JSONArray paths) {
+		List<File> files = new ArrayList<>();
+		for (int i = 0; paths != null && i < paths.length(); i++) files.add(new File(paths.getString(i)));
+		return files;
+	}
+
 	private static void putImages(JSONObject json, ChatMessage message) {
-		if (!message.getImages().isEmpty()) {
-			JSONArray images = new JSONArray();
-			for (File image : message.getImages()) {
-				images.put(image.getAbsolutePath());
-			}
-			json.put("images", images);
-		}
+		if (!message.getImages().isEmpty()) json.put("images", filePaths(message.getImages()));
 	}
 
 	private void followNewContent(boolean force) {
@@ -4593,6 +4968,23 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		long lastFrameNanos;
 		boolean draggingScrollbar;
 		final Rectangle scrollThumb = new Rectangle();
+		private volatile List<ChatViewport> logs = List.of();
+
+		private ChatViewport at(double x, double y) {
+			if (area.contains(x, y)) {
+				for (ChatViewport log : logs) if (log.area.contains(x, y)) return log;
+			}
+			return this;
+		}
+
+		/** Wheel events move the log under the pointer, passing through at its limits. */
+		void scrollAt(Point point, float pixels) {
+			ChatViewport target = at(point.x, point.y);
+			if (target != this && (pixels < 0 ? target.scrollPos <= 0 : target.scrollPos >= target.maxScrollOffset)) {
+				target = this;
+			}
+			target.scrollBy(pixels);
+		}
 
 		private int contentHeight;
 		private volatile Rectangle expandedRow;
@@ -4670,12 +5062,12 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	public boolean handleTranscriptClick(List<ChatMarkdown.Hit> hits, ChatViewport vp, Point p) {
 		for (int i = hits.size() - 1; i >= 0; i--) {
 			ChatMarkdown.Hit hit = hits.get(i);
-			if (!hit.bounds.contains(p) || (hit.owner instanceof ChatMessage && !vp.area.contains(p))) {
+			if (!hit.bounds.contains(p) || !vp.area.contains(p)) {
 				continue;
 			}
 			switch (hit.kind) {
-			case HIT_JUMP -> vp.jumpToLatest();
-			case ChatMarkdown.HIT_LINK, ChatMarkdown.HIT_COPY, ChatMarkdown.HIT_TOGGLE, HIT_TOOL, HIT_GROUP,
+			case HIT_JUMP -> ((ChatViewport) hit.owner).jumpToLatest();
+			case ChatMarkdown.HIT_LINK, ChatMarkdown.HIT_COPY, ChatMarkdown.HIT_TOGGLE, HIT_TOOL, HIT_GROUP, HIT_SUBAGENT, HIT_ACCESS, HIT_STOP_CHILD,
 					ToolDetails.TOGGLE, ToolDetails.MORE, ToolDetails.RAW, ToolDetails.MEDIA, ToolDetails.COPY_VALUE -> handleHit(hit, vp);
 			default -> {
 			}
@@ -4711,6 +5103,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		conversation.unread = view.unreadBelow;
 		conversation.draft = getInputText();
 		conversation = next;
+		view.logs = List.of();
 		messages = next.messages;
 		attachments = next.draftImages;
 		modelDropdownOpen = false;
@@ -4718,6 +5111,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		thinkingDropdownOpen = false;
 		closeSuggestions();
 		replaceInput(next.draft);
+		clearMessageHistory();
+		for (ChatMessage message : next.messages) {
+			if (message.role == ChatMessage.MessageRole.USER) addToMessageHistory(message.content);
+		}
 		undoStack.clear();
 		redoStack.clear();
 		historyIndex = -1;
@@ -4726,13 +5123,77 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		view.unreadBelow = next.unread;
 	}
 
+	/** What a new chat replaced: enough to put the old conversation back. */
+	private record ClearedChat(List<ChatMessage> messages, String configDir, String configLabel, AgentChecklist checklist) {
+	}
+
+	/**
+	 * Asks before starting a new chat. An empty chat has nothing to lose, so it is
+	 * cleared without asking.
+	 */
+	public void requestNewChat() {
+		if (conversation.isRunning() || messages.isEmpty()) {
+			clearChat();
+			return;
+		}
+		Conversation target = conversation;
+		HostDialogs.choose("New chat",
+				"Start a new chat? The current conversation is cleared. You can undo this until you send a message.",
+				new String[] { "New chat", "Cancel" }, choice -> {
+					if (choice == 0 && conversation == target) {
+						clearChat();
+					}
+				});
+	}
+
+	/** True while the last new chat can still be undone: nothing has been sent since. */
+	public boolean canUndoNewChat() {
+		return conversation.beforeNewChat != null && messages.isEmpty() && !conversation.isRunning();
+	}
+
+	/** Brings back the conversation the last new chat replaced, with its Claude config. */
+	public void undoNewChat() {
+		ClearedChat previous = conversation.beforeNewChat;
+		if (previous == null || !canUndoNewChat()) {
+			return;
+		}
+		if (callback != null) {
+			try {
+				callback.onChatRestored(previous.configDir());
+			} catch (IllegalStateException e) {
+				showToast(e.getMessage());
+				return;
+			}
+		}
+		conversation.beforeNewChat = null;
+		conversation.claudeConfigDir = previous.configDir();
+		conversation.claudeConfigLabel = previous.configLabel();
+		conversation.checklist = previous.checklist();
+		messages.addAll(previous.messages());
+		clearMessageHistory();
+		for (ChatMessage message : messages) {
+			if (message.role == ChatMessage.MessageRole.USER) addToMessageHistory(message.content);
+		}
+		followNewContent(true);
+		if (callback != null) {
+			callback.onChatSaved();
+		}
+		showToast("Restored the previous chat");
+	}
+
 	/** Clears the chat and starts a new agent session, unlocking the Claude config. */
 	public void clearChat() {
 		if (conversation.isRunning()) {
 			addMessage(ChatMessage.MessageRole.SYSTEM, "Stop the agent before starting a new session.");
 			return;
 		}
+		if (!messages.isEmpty()) {
+			conversation.beforeNewChat = new ClearedChat(List.copyOf(messages), conversation.claudeConfigDir,
+					conversation.claudeConfigLabel, conversation.checklist);
+		}
+		conversation.checklist = new AgentChecklist();
 		messages.clear();
+		clearMessageHistory();
 		view.scrollPos = view.scrollTarget = 0;
 		view.maxScrollOffset = 0;
 		view.stickToBottom = true;
@@ -4797,6 +5258,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return selectedModel;
 	}
 
+	public String getSubagentModel() {
+		return subagentModel.isEmpty() ? selectedModel : subagentModel;
+	}
+
 	public void setSelectedModel(String model) {
 		if (model == null || model.trim().isEmpty())
 			return;
@@ -4804,7 +5269,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (model.contains(":")) {
 			if (availableModels.contains(model)) {
 				this.selectedModel = model;
-				saveModel(model);
+				saveModel(SELECTED_MODEL_KEY, model);
 			}
 			return;
 		}
@@ -4812,7 +5277,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		for (Map.Entry<String, List<String>> e : providerModels.entrySet()) {
 			if (e.getValue().contains(model)) {
 				this.selectedModel = e.getKey() + ":" + model;
-				saveModel(this.selectedModel);
+				saveModel(SELECTED_MODEL_KEY, this.selectedModel);
 				return;
 			}
 		}
@@ -5012,7 +5477,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				providerModels.put("ollama", new ArrayList<>(names));
 				rebuildAvailableModels();
 				// A saved Ollama model only becomes available once this list loads.
-				String saved = savedModel();
+				String saved = savedModel(SELECTED_MODEL_KEY);
 				if (saved != null && !saved.equals(selectedModel) && availableModels.contains(saved)) {
 					selectedModel = saved;
 				}
@@ -5035,6 +5500,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (!claimClaudeConfigForSession()) {
 			return;
 		}
+		conversation.beforeNewChat = null;
 		if (!message.isEmpty()) {
 			addToMessageHistory(message);
 		}
@@ -5701,12 +6167,6 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return false;
 	}
 
-	private static boolean isImageFile(File file) {
-		String name = file.getName().toLowerCase(Locale.ROOT);
-		return file.isFile() && (name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg")
-				|| name.endsWith(".gif") || name.endsWith(".webp") || name.endsWith(".bmp"));
-	}
-
 	private void insertText(String text) {
 		leaveHistory();
 		StringBuilder clean = new StringBuilder(text.length());
@@ -6046,40 +6506,32 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return sb.toString();
 	}
 
+	private static ChatMessage readMessage(JSONObject json, int index) {
+		ChatMessage.MessageRole role;
+		try {
+			role = ChatMessage.MessageRole.valueOf(json.optString("role", "USER").toUpperCase(Locale.ROOT));
+		} catch (IllegalArgumentException e) {
+			role = ChatMessage.MessageRole.USER;
+		}
+		ChatMessage.MessageState state;
+		try {
+			state = ChatMessage.MessageState.valueOf(json.optString("state", "COMPLETE").toUpperCase(Locale.ROOT));
+		} catch (IllegalArgumentException e) {
+			state = ChatMessage.MessageState.COMPLETE;
+		}
+		String id = json.optString("id", "msg_" + System.currentTimeMillis() + "_" + index);
+		ChatMessage message = new ChatMessage(id, role, json.optString("content"), state);
+		message.timestamp = json.optLong("timestamp", message.timestamp);
+		message.exportable = json.optBoolean("exportable", true);
+		message.setImages(readFiles(json.optJSONArray("images")));
+		return message;
+	}
+
 	public void importMessages(JSONArray messagesArray) {
+		if (!conversation.isRunning()) conversation.checklist = new AgentChecklist();
 		messages.clear();
 		for (int i = 0; i < messagesArray.length(); i++) {
-			JSONObject msgJson = messagesArray.getJSONObject(i);
-
-			String id = msgJson.optString("id", "msg_" + System.currentTimeMillis() + "_" + i);
-			String roleStr = msgJson.optString("role", "USER");
-			String content = msgJson.optString("content", "");
-			String stateStr = msgJson.optString("state", "COMPLETE");
-
-			ChatMessage.MessageRole role;
-			try {
-				role = ChatMessage.MessageRole.valueOf(roleStr.toUpperCase());
-			} catch (IllegalArgumentException e) {
-				role = ChatMessage.MessageRole.USER;
-			}
-
-			ChatMessage.MessageState state;
-			try {
-				state = ChatMessage.MessageState.valueOf(stateStr.toUpperCase());
-			} catch (IllegalArgumentException e) {
-				state = ChatMessage.MessageState.COMPLETE;
-			}
-
-			ChatMessage message = new ChatMessage(id, role, content, state);
-			JSONArray images = msgJson.optJSONArray("images");
-			if (images != null) {
-				List<File> files = new ArrayList<>();
-				for (int j = 0; j < images.length(); j++) {
-					files.add(new File(images.optString(j)));
-				}
-				message.setImages(files);
-			}
-			messages.add(message);
+			messages.add(readMessage(messagesArray.getJSONObject(i), i));
 		}
 		view.scrollPos = view.scrollTarget = 0;
 		followNewContent(true);

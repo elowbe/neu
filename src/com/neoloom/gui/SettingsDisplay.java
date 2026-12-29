@@ -142,6 +142,9 @@ public class SettingsDisplay extends Display implements KeyListener {
 
         default void save() throws Exception {
         }
+
+        default void onClose() {
+        }
     }
 
     /**
@@ -195,6 +198,16 @@ public class SettingsDisplay extends Display implements KeyListener {
             this.savedValue = this.value;
             this.placeholder = placeholder == null ? "" : placeholder;
             caret = this.value.length();
+        }
+
+        static TextEditor multiline(String value, String placeholder) {
+            TextEditor editor = new TextEditor(value, placeholder);
+            editor.multiline = new MultilineLayout();
+            return editor;
+        }
+
+        void scroll(int amount) {
+            if (multiline != null) multiline.scroll(-amount * 3);
         }
 
         public String getValue() {
@@ -362,8 +375,10 @@ public class SettingsDisplay extends Display implements KeyListener {
         registerPage(new SecurityPage());
         registerPage(new ToolsPage());
         registerPage(new AgentPage());
+        if (!tutorialPreview) registerPage(new AgentStatisticsPage(readSettingsJson()));
         registerPage(new ClaudeCodePage());
         registerPage(new AgentToolsPage());
+        registerPage(new McpServersPage(tutorialPreview ? new JSONObject() : readSettingsJson()));
         registerPage(new ComfyUIPage());
         registerPage(new OllamaPage());
         registerPage(new LocalModelsPage());
@@ -553,6 +568,7 @@ public class SettingsDisplay extends Display implements KeyListener {
             return;
         }
         showing = false;
+        pages.forEach(SettingsPage::onClose);
         closeOverlay();
         graphicsPanel.removeKeyListener(this);
         super.destroy();
@@ -800,8 +816,10 @@ public class SettingsDisplay extends Display implements KeyListener {
         case "application.security" -> FontAwesome.SHIELD;
         case "application.tools" -> FontAwesome.WRENCH;
         case "ai.agent" -> FontAwesome.MAGIC;
+        case "ai.statistics" -> FontAwesome.BAR_CHART;
         case "ai.claude" -> FontAwesome.TERMINAL;
         case "ai.agent-tools" -> FontAwesome.PLUG;
+        case "ai.mcp-servers" -> FontAwesome.EXCHANGE;
         case "ai.comfyui" -> FontAwesome.SITEMAP;
         case "ai.ollama" -> FontAwesome.SERVER;
         case "ai.local-models" -> FontAwesome.MICROCHIP;
@@ -1119,7 +1137,12 @@ public class SettingsDisplay extends Display implements KeyListener {
         }
     }
 
-    private void drawMultiline(Graphics2D g, TextEditor editor, Rectangle rect) {
+    void focusEditor(TextEditor editor, int mouseX, int mouseY) {
+        if (editor.multiline == null) focusEditor(editor, mouseX);
+        else focusAt(editor, editor.multiline.hit(editor, mouseX, mouseY));
+    }
+
+    void drawMultiline(Graphics2D g, TextEditor editor, Rectangle rect) {
         registerTextCursorBounds(rect);
         editor.bounds = rect;
         boolean active = isActive(editor);
@@ -1683,10 +1706,9 @@ public class SettingsDisplay extends Display implements KeyListener {
             Integer limit = AgentGuidance.parseStepLimit(settings.optString(AgentGuidance.STEP_LIMIT));
             stepLimit = new TextEditor(String.valueOf(tutorialPreview || limit == null
                     ? AgentGuidance.DEFAULT_STEP_LIMIT : limit), "Steps");
-            instructions = new TextEditor(tutorialPreview ? "Explain your changes before editing the graph."
+            instructions = TextEditor.multiline(tutorialPreview ? "Explain your changes before editing the graph."
                     : settings.optString(AgentGuidance.CUSTOM_INSTRUCTIONS, ""),
                     "Describe your preferences for the agent…");
-            instructions.multiline = new MultilineLayout();
             JSONObject saved = settings.optJSONObject(Neu.REASONING_EFFORT_SETTING);
             for (EffortRow row : rows) {
                 String value = saved == null ? AIChatDisplay.DEFAULT_REASONING_EFFORT
@@ -1755,7 +1777,7 @@ public class SettingsDisplay extends Display implements KeyListener {
 
         @Override
         public void onScroll(SettingsDisplay host, int amount, Rectangle area) {
-            instructions.multiline.scroll(-amount * 3);
+            instructions.scroll(amount);
         }
 
         @Override
@@ -1774,7 +1796,7 @@ public class SettingsDisplay extends Display implements KeyListener {
                 return;
             }
             if (instructions.bounds.contains(local.x, local.y)) {
-                focusAt(instructions, instructions.multiline.hit(instructions, (int) local.x, (int) local.y));
+                focusEditor(instructions, (int) local.x, (int) local.y);
                 return;
             }
             for (OptionHit hit : optionHits) {

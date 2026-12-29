@@ -3,11 +3,19 @@ package com.neoloom.mcp;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 import org.json.JSONArray;
@@ -18,6 +26,7 @@ import com.neoloom.main.AgentGuidance;
 import com.neoloom.main.MagicHand;
 import com.neoloom.main.NeuGraph;
 import com.neoloom.main.Submodules;
+import com.neoloom.mcp.McpServer.ToolResult;
 import com.neoloom.project.NeuProject;
 
 /**
@@ -45,16 +54,17 @@ public final class NeuMcpAgentService {
 
 	private final MagicHandHost hands;
 	private final Supplier<String> ollamaUrl;
+	private final Map<String, Subagents> subagents = new ConcurrentHashMap<>();
+	// Model test jobs may survive a normal turn end. Only explicit cancellation stops them.
 	private final Set<String> cancelledTokens = ConcurrentHashMap.newKeySet();
+	private final Set<String> fullVideoTokens = ConcurrentHashMap.newKeySet();
 	private final Map<String, Session> sessionsByToken = new ConcurrentHashMap<>();
-	private final BlenderBridge blender = new BlenderBridge();
+	private final Map<String, AgentTodos> todosByToken = new ConcurrentHashMap<>();
+	private final Map<String, McpConnections> connections = new ConcurrentHashMap<>();
 	private McpServer server;
-	/** Names the user's agent tools are published under, so a refresh can replace them. */
-	private final Set<String> customToolNames = new java.util.HashSet<>();
-	/** The enabled agent tools as of the last refresh, for the system prompt. */
-	private volatile List<CustomAgentTool> customTools = List.of();
 	/** What the user's tools produced, per conversation, for chaining and saving. */
 	private ToolOutputs toolOutputs;
+	private NeuMcpTools.GraphHost graphs;
 
 	public NeuMcpAgentService(MagicHandHost hands, Supplier<String> ollamaUrl) {
 		this.hands = hands;
@@ -70,12 +80,26 @@ public final class NeuMcpAgentService {
 	public synchronized String ensureStarted() throws IOException {
 		if (server == null) {
 			McpServer created = new McpServer("neu", "Neu", SERVER_VERSION, SERVER_INSTRUCTIONS);
+			created.addTool(AgentTodos.tool(todosByToken::get));
+			registerDelegation(created);
 			toolOutputs = new ToolOutputs(sessionsByToken::get, this::graphFolder);
-			NeuMcpTools.GraphHost graphs = new NeuMcpTools.GraphHost() {
+			graphs = new NeuMcpTools.GraphHost() {
 				@Override
 				public NeuGraph graph(String token) {
 					Session session = token == null ? null : sessionsByToken.get(token);
 					return session == null ? null : session.graph;
+				}
+
+				@Override
+				public McpServer.ToolHandler editing(McpServer.ToolHandler handler) {
+					return (args, context) -> {
+						Session session = sessionsByToken.get(context.token());
+						if (session == null) return ToolResult.error("This run ended.");
+						synchronized (session.editLock) {
+							if (ended(context.token())) return ToolResult.error("This run ended.");
+							return handler.call(args, context);
+						}
+					};
 				}
 
 				@Override
@@ -93,42 +117,22 @@ public final class NeuMcpAgentService {
 					hands.closeMagicHand(hand);
 				}
 			};
-			new NeuMcpTools(graphs, cancelledTokens::contains).registerAll(created);
-			new SubmoduleMcpTools(graphs, cancelledTokens::contains).registerAll(created);
+			new NeuMcpTools(graphs, this::ended).registerAll(created);
+			new SubmoduleMcpTools(graphs, this::ended).registerAll(created);
 			new ModelModuleMcpTools(graphs, cancelledTokens::contains).registerAll(created);
-			new UiMcpTools(graphs::graph, token -> !sessionsByToken.containsKey(token)
-					|| cancelledTokens.contains(token)).registerAll(created);
-			ResourceMcpTools files = new ResourceMcpTools(this::graphFolder, token -> {
-				Session session = sessionsByToken.get(token);
-				return session != null && session.fullVideo;
-			});
+			new UiMcpTools(graphs::graph, this::ended).registerAll(created);
+			ResourceMcpTools files = new ResourceMcpTools(this::graphFolder, fullVideoTokens::contains);
 			files.registerAll(created);
 			files.registerProjectWriter(created, this::projectResources, graphs::graph);
-			new BlenderMcpTools(blender, this::projectResources, this::graphFolder).registerAll(created);
 			toolOutputs.registerAll(created);
 			created.start(configuredPort());
 			server = created;
 		}
-		refreshCustomTools();
 		return server.endpoint();
 	}
 
-	/**
-	 * Republishes the user's agent tools (Settings > Agent Tools) from
-	 * settings.json: enabled ones whose .neu file exists. Runs before every agent
-	 * run, so a change in Settings applies to the next message. A name that
-	 * clashes with a built-in tool is published as {@code custom_<name>}.
-	 */
-	private synchronized void refreshCustomTools() {
-		if (server == null) {
-			return;
-		}
-		customToolNames.forEach(server::removeTool);
-		customToolNames.clear();
-		Set<String> taken = new java.util.HashSet<>();
-		for (McpServer.Tool tool : server.tools()) {
-			taken.add(tool.name().toLowerCase(Locale.ROOT));
-		}
+	/** Capture custom graph tools alongside configured servers, so overlapping turns stay independent. */
+	private List<CustomAgentTool> customTools(Map<String, McpServer.Tool> tools, Set<String> taken) {
 		List<CustomAgentTool> published = new java.util.ArrayList<>();
 		for (CustomAgentTool tool : CustomAgentTool.load()) {
 			if (!tool.enabled() || !tool.file().isFile() || CustomAgentTool.nameProblem(tool.name()) != null) {
@@ -142,15 +146,14 @@ public final class NeuMcpAgentService {
 				continue;
 			}
 			try {
-				server.addTool(CustomAgentTools.toMcpTool(tool, name, cancelledTokens::contains, toolOutputs));
-				customToolNames.add(name);
+				tools.put(name, CustomAgentTools.toMcpTool(tool, name, this::ended, toolOutputs));
 				published.add(new CustomAgentTool(tool.id(), name, tool.path(), tool.description(), true));
 			} catch (Exception error) {
 				System.err.println("Could not publish agent tool " + tool.name() + " (" + tool.path() + "): "
 						+ error.getMessage());
 			}
 		}
-		customTools = List.copyOf(published);
+		return published;
 	}
 
 	/** A note listing the user's own tools, or "" when there are none. */
@@ -178,7 +181,7 @@ public final class NeuMcpAgentService {
 	private Path projectResources(String token) {
 		Session session = sessionsByToken.get(token);
 		Path bound = session == null ? null : session.runResources;
-		if (bound == null || cancelledTokens.contains(token)) {
+		if (bound == null || ended(token)) {
 			return null;
 		}
 		NeuProject project = Submodules.projectOf(session.graph);
@@ -196,23 +199,203 @@ public final class NeuMcpAgentService {
 	}
 
 	public synchronized void shutdown() {
+		for (Session session : Set.copyOf(sessionsByToken.values())) session.stop();
 		if (server != null) {
 			server.stop();
 			server = null;
 		}
 	}
 
-	private synchronized String issueToken(Session session) {
-		String token = server.issueToken();
+	private boolean ended(String token) {
+		return !sessionsByToken.containsKey(token);
+	}
+
+	private synchronized String issueToken(Session session, boolean fullVideo, AgentTodos todos,
+			McpConnections servers, SubagentAccess access) {
+		String token = access == null ? server.issueToken() : server.issueScopedToken(access.tools());
 		sessionsByToken.put(token, session);
+		if (fullVideo) fullVideoTokens.add(token);
+		if (servers != null) connections.put(token, servers);
+		if (todos != null) todosByToken.put(token, todos);
 		return token;
 	}
 
 	private synchronized void revokeToken(String token) {
 		sessionsByToken.remove(token);
-		if (server != null) {
-			server.revokeToken(token);
+		if (server != null) server.revokeToken(token);
+		fullVideoTokens.remove(token);
+		todosByToken.remove(token);
+		Subagents team = subagents.remove(token);
+		if (team != null) team.stop();
+		McpConnections servers = connections.remove(token);
+		if (servers != null) servers.close();
+	}
+
+	/** User selection captured when the message is sent, independent of the parent picker. */
+	public record SubagentModel(String model, String reasoningEffort) {}
+
+	private record Child(McpAgent agent, FutureTask<String> worker, CompletableFuture<String> answer) {}
+
+	/** One turn's jobs. Token issuance and cancellation share the service lock with revokeToken. */
+	private final class Subagents {
+		private final String parent;
+		private final SubagentModel choice;
+		private final String configDir;
+		private final McpConnections servers;
+		private final List<CustomAgentTool> custom;
+		private final String userInstructions;
+		private final McpAgent.Listener listener;
+		private final Map<Integer, Child> jobs = new ConcurrentHashMap<>();
+
+		Subagents(String parent, SubagentModel choice, String configDir, McpConnections servers,
+				List<CustomAgentTool> custom, McpAgent.Listener listener) {
+			this.listener = listener;
+			this.parent = parent;
+			this.choice = choice;
+			this.configDir = configDir;
+			this.servers = servers;
+			this.custom = custom;
+			this.userInstructions = AgentGuidance.withCustomInstructions("");
 		}
+
+		private SubagentAccess catalog(McpServer running, McpServer.CallContext context) {
+			// Availability can change during a turn (for example, Blender may have just opened).
+			return SubagentAccess.catalog(running.availableTools(context), servers);
+		}
+
+		private String instructions(SubagentAccess catalog, SubagentAccess access, boolean project) {
+			Set<String> complete = new HashSet<>();
+			access.byServer().forEach((name, tools) -> {
+				if (tools.equals(catalog.byServer().get(name))) complete.add(name);
+			});
+			String base = complete.contains("neu") ? systemPrompt(project)
+					: "You are a task-specific assistant in Neu, a visual node-graph editor.";
+			return base + servers.guidanceFor(complete)
+					+ "\n\nYou are a subagent. Complete only the assigned task. Report results, changes and limitations "
+					+ "to the parent agent. Use only tools actually exposed to you. Never work around a missing permission. "
+					+ (access.tools().isEmpty() ? "You have no tools. Answer from the supplied context." :
+							"If a required tool is missing, report it to the parent.")
+					+ customToolsPrompt(custom.stream().filter(t -> access.tools().containsKey(t.name())).toList())
+					+ userInstructions;
+		}
+
+		ToolResult spawn(JSONObject args, SubagentAccess catalog) {
+			String task = args.getString("task");
+			if (task.isBlank()) return ToolResult.error("Provide a self-contained task.");
+			SubagentAccess access = catalog.select(args);
+			boolean scoped = args.has("allow_servers") || args.has("deny_servers")
+					|| args.has("allow_tools") || args.has("deny_tools");
+			synchronized (NeuMcpAgentService.this) {
+				Session session = sessionsByToken.get(parent);
+				if (session == null) return ToolResult.error("This run ended.");
+				if (jobs.values().stream().filter(job -> !job.answer().isDone()).count() >= 4)
+					return ToolResult.error("Four subagents are running. Wait for one before starting another.");
+				McpAgent agent = agentFor(choice.model());
+				int id = jobs.size() + 1;
+				var log = listener == null ? null
+						: listener.onSubagent(id, choice.model(), task, access.byServer(), () -> stop(id));
+				String token = issueToken(session, !scoped && usesCodexVideo(choice.model()), null, null, access);
+				String endpoint = server.endpoint();
+				// FutureTask releases get() callers before done(). Publish the answer only after
+				// the transcript has closed, so an immediate parent reply saves the final state.
+				CompletableFuture<String> answer = new CompletableFuture<>();
+				FutureTask<String> worker = new FutureTask<>(() -> {
+					String context = access.byServer().containsKey("neu") ? ProjectAgentContext.describe(session.graph) : "";
+					var request = new McpAgent.Request(choice.model(), choice.reasoningEffort(),
+							instructions(catalog, access, session.runResources != null), context + buildPrompt(null, task),
+							endpoint, token, () -> ended(token), configDir, List.of(), List.of(), scoped);
+					return agent.run(request, log == null ? QUIET : log);
+				}) {
+					@Override protected void done() {
+						revokeToken(token);
+						String value = state() == State.SUCCESS ? resultNow() : null;
+						Throwable failure = switch (state()) {
+						case CANCELLED -> new McpAgent.StoppedException();
+						case FAILED -> exceptionNow();
+						default -> null;
+						};
+						try {
+							if (log != null) log.onEnd(value, failure);
+						} finally {
+							if (isCancelled()) answer.cancel(false);
+							else if (failure != null) answer.completeExceptionally(failure);
+							else answer.complete(value);
+						}
+					}
+				};
+				jobs.put(id, new Child(agent, worker, answer));
+				Thread.ofVirtual().name("Neu-subagent-" + id).start(worker);
+				return ToolResult.ok("Started subagent " + id + " with " + choice.model() + " and "
+						+ access.tools().size() + " tools. Call wait_subagent with id=" + id + ".",
+						new JSONObject().put("id", id).put("model", choice.model()).put("tool_count", access.tools().size()));
+			}
+		}
+
+		ToolResult await(int id, int seconds) throws InterruptedException {
+			Child job = jobs.get(id);
+			if (job == null) return ToolResult.error("Unknown subagent id " + id + " for this turn.");
+			try {
+				String answer = job.answer().get(Math.clamp(seconds, 0, 60), TimeUnit.SECONDS);
+				if (answer == null || answer.isBlank()) return ToolResult.error("Subagent " + id + " returned no answer.");
+				return ToolResult.ok("Subagent " + id + " completed:\n" + answer);
+			} catch (TimeoutException pending) {
+				return ToolResult.ok("Subagent " + id + " is still running. Call wait_subagent again.");
+			} catch (CancellationException stopped) {
+				return ToolResult.error("Subagent " + id + " stopped.");
+			} catch (ExecutionException error) {
+				Throwable cause = error.getCause();
+				String message = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+				return ToolResult.error("Subagent " + id + " failed: " + message);
+			}
+		}
+
+		void stop() {
+			jobs.keySet().forEach(this::stop);
+		}
+
+		void stop(int id) {
+			synchronized (NeuMcpAgentService.this) {
+				Child job = jobs.get(id);
+				if (job != null && job.worker().cancel(true)) job.agent().cancel();
+			}
+		}
+	}
+
+	// The parent receives the child's answer via wait_subagent. Keep child streams out of its chat.
+	private static final McpAgent.Listener QUIET = new McpAgent.Listener() {
+		public void onText(String delta) {}
+		public void onToolCall(String tool, String arguments) {}
+		public void onToolResult(String tool, boolean error, String result) {}
+	};
+
+	private void registerDelegation(McpServer server) {
+		server.addTool(new McpServer.Tool("list_subagent_tools", "List delegable tools",
+				"Return exact tool names by server, including Neu and custom graph tools under neu.",
+				NeuMcpTools.schema(new JSONObject()), NeuMcpTools.readOnly(), (args, context) -> {
+					Subagents team = subagents.get(context.token());
+					if (team == null) return ToolResult.error("This run ended.");
+					JSONObject catalog = new JSONObject(team.catalog(server, context).byServer());
+					return ToolResult.ok(catalog.toString(), catalog);
+				}, context -> subagents.containsKey(context.token())));
+		server.addTool(new McpServer.Tool("spawn_subagent", "Start subagent",
+				"Start an independent task in this tab with the user's chosen subagent model. "
+						+ "Set access at launch using list_subagent_tools names. Omitted lists inherit enabled tools. "
+						+ "Both allowlists must match and denies win. Returns an id immediately. Up to four can run.",
+				SubagentAccess.schema(),
+				null, (args, context) -> {
+					Subagents team = subagents.get(context.token());
+					return team == null ? ToolResult.error("This run ended.") : team.spawn(args, team.catalog(server, context));
+				}, context -> subagents.containsKey(context.token())));
+		server.addTool(new McpServer.Tool("wait_subagent", "Wait for subagent",
+				"Return a subagent's answer, failure or running status. Wait again if still running.",
+				NeuMcpTools.schema(new JSONObject()
+						.put("id", NeuMcpTools.prop("integer", "Id returned by spawn_subagent."))
+						.put("wait_seconds", NeuMcpTools.prop("integer", "0 to poll, up to 60 seconds (default 30).")), "id"),
+				null, (args, context) -> {
+					Subagents team = subagents.get(context.token());
+					return team == null ? ToolResult.error("This run ended.")
+							: team.await(args.getInt("id"), args.optInt("wait_seconds", 30));
+				}, context -> subagents.containsKey(context.token())));
 	}
 
 	/**
@@ -221,12 +404,12 @@ public final class NeuMcpAgentService {
 	 */
 	public final class Session {
 		private final NeuGraph graph;
+		private final Object editLock = new Object();
 		private final AgentSession agentSession = new AgentSession();
 		private volatile McpAgent currentAgent;
 		private volatile String currentToken;
 		// A save-as or project switch must never redirect a running agent's writes.
 		private volatile Path runResources;
-		private volatile boolean fullVideo;
 		private volatile boolean stopRequested;
 
 		private Session(NeuGraph graph) {
@@ -298,7 +481,13 @@ public final class NeuMcpAgentService {
 		/** As above, with images (window snips) the user attached to {@code message}. */
 		public String run(String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
 				String message, List<Path> images, McpAgent.Listener listener) throws Exception {
-			return run(agentFor(model), model, reasoningEffort, claudeConfigDir, chatlog, message, images, listener);
+			return run(model, reasoningEffort, claudeConfigDir, chatlog, message, images, listener,
+					new SubagentModel(model, reasoningEffort));
+		}
+
+		public String run(String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
+				String message, List<Path> images, McpAgent.Listener listener, SubagentModel choice) throws Exception {
+			return run(agentFor(model), model, reasoningEffort, claudeConfigDir, chatlog, message, images, listener, choice);
 		}
 
 		String run(McpAgent agent, String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
@@ -308,7 +497,15 @@ public final class NeuMcpAgentService {
 
 		String run(McpAgent agent, String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
 				String message, List<Path> images, McpAgent.Listener listener) throws Exception {
+			return run(agent, model, reasoningEffort, claudeConfigDir, chatlog, message, images, listener,
+					new SubagentModel(model, reasoningEffort));
+		}
+
+		String run(McpAgent agent, String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
+				String message, List<Path> images, McpAgent.Listener listener, SubagentModel choice) throws Exception {
 			String endpoint = ensureStarted();
+			boolean fullVideo = usesCodexVideo(model);
+			AgentTodos todos = listener == null ? null : listener.todos();
 			synchronized (this) {
 				if (currentToken != null) {
 					throw new IllegalStateException("The agent is already running in this tab.");
@@ -316,19 +513,49 @@ public final class NeuMcpAgentService {
 				stopRequested = false;
 				NeuProject project = graph == null ? null : Submodules.projectOf(graph);
 				runResources = project == null ? null : project.resDir().toPath();
-				fullVideo = usesCodexVideo(model);
-				currentToken = issueToken(this);
+				currentToken = issueToken(this, fullVideo, todos, new McpConnections(toolOutputs, graphs), null);
 			}
 			String token = currentToken;
 			try {
 				String boundConfigDir = agentSession.begin(claudeConfigDir);
 				try {
 					currentAgent = agent;
+					McpConnections servers = connections.get(token);
+					McpServer running = server;
+					if (stopRequested || servers == null || running == null) throw new McpAgent.StoppedException();
+					Set<String> taken = new HashSet<>();
+					for (var tool : running.tools()) taken.add(tool.name().toLowerCase(Locale.ROOT));
+					Map<String, McpServer.Tool> tools = new LinkedHashMap<>();
+					java.util.function.Consumer<String> warning = listener == null ? System.err::println : listener::onStatus;
+					String serverPrompt;
+					try {
+						serverPrompt = servers.publish(McpServerConfig.load(warning), tools, taken,
+								NeuMcpAgentService.this::projectResources, NeuMcpAgentService.this::graphFolder, warning);
+					} catch (java.util.concurrent.RejectedExecutionException stopped) {
+						throw new McpAgent.StoppedException();
+					}
+					if (stopRequested) throw new McpAgent.StoppedException();
+					List<CustomAgentTool> customTools = customTools(tools, taken);
+					String instructions = systemPrompt(runResources != null) + serverPrompt;
+					String userGuidance = AgentGuidance.withCustomInstructions(customToolsPrompt(customTools));
+					synchronized (NeuMcpAgentService.this) {
+						if (ended(token)) throw new McpAgent.StoppedException();
+						running.setRunTools(token, tools);
+						subagents.put(token, new Subagents(token, choice, boundConfigDir, servers, customTools, listener));
+					}
 					if (graph != null) graph.activeReviewer = ModelCodeReviewer.forModel(model, boundConfigDir);
 					McpAgent.Request request = new McpAgent.Request(model, reasoningEffort,
-							AgentGuidance.withCustomInstructions(
-									systemPrompt(runResources != null, blender.isListening(), blender.address())
-											+ customToolsPrompt(customTools)),
+							instructions + (todos == null ? "" : AgentTodos.INSTRUCTIONS)
+									+ "\n\nUse Neu's spawn_subagent for requested delegation or independent subtasks. "
+									+ "Subagents use " + choice.model() + " and do not see the chat. Include all needed context. "
+									+ "Give each child only the access it needs. Call list_subagent_tools for exact names. "
+									+ "Use allow_servers or deny_servers (neu includes graph, file, web and custom tools, "
+									+ "comfyui and blender are separate), and allow_tools or deny_tools for individual names. "
+									+ "All restrictions apply together. Omit filters for full enabled access. "
+									+ "For a graph inspection use allow_tools=[\"get_graph\"]. For text only use allow_tools=[]. "
+									+ "Avoid overlapping edits. "
+									+ "Collect every answer with wait_subagent before replying. Unfinished jobs stop when you finish."
+									+ userGuidance,
 							ProjectAgentContext.describe(graph) + buildPrompt(chatlog, message, images, fullVideo),
 							endpoint, token, () -> stopRequested, boundConfigDir,
 							// Backends that take pictures directly get only the images; every file is in the prompt.
@@ -467,7 +694,9 @@ public final class NeuMcpAgentService {
 	static final String SERVER_INSTRUCTIONS = "Tools for reading, editing and running the node graph open in Neu. "
 			+ "Read the graph with get_graph, edit it with run_magichand (see magichand_reference), and test it "
 			+ "with run_graph; inspect full output values and images with get_terminal_value. Test UI the graph builds by running it with keep_running, then using ui_snapshot, "
-			+ "ui_click, ui_type, ui_press_key, ui_playtest, ui_scroll and ui_drag. Use wait to pause until a node finishes (node_id), a terminal gets a value (node_id + terminal), or for a few seconds. Installed custom modules are listed by list_modules and described by describe_module. "
+			+ "ui_screenshot, ui_record_video, ui_click, ui_type, ui_press_key, ui_playtest, ui_scroll and ui_drag. Use wait to pause until a node finishes (node_id), a terminal gets a value (node_id + terminal), or for a few seconds. Installed custom modules are listed by list_modules and described by describe_module. "
+			+ CanvasExamples.GPU_PIPELINE + " "
+			+ "For native controls see describe_node_type UiCanvas and InputAction. ui_playtest can simulate controllers. "
 			+ "For ML imports use inspect_model_repo, resolve_model_files, stage_model_module, validate_model_module, "
 			+ "test_model_module, model_job and publish_model_module. Keep inference files independent of res/. "
 			+ "Build distinct project features as submodules with edit_submodule (list_submodules, "
@@ -475,45 +704,10 @@ public final class NeuMcpAgentService {
 			+ "Read local files with read_file, list_directory, find_files and search_files, look at images "
 			+ "with view_image. In a project use resource_map, write_resource and patch_resource under res/. Also "
 			+ "look things up online with web_search and web_fetch. Test HTTP servers and APIs with curl. "
-			+ "While Blender is open with its MCP add-on running, model 3D assets in it with blender_python, "
-			+ "inspect them with blender_scene and blender_view, and export them for gpu.model with blender_export. "
 			+ "Outputs of the user's own tools are kept as references ($r1.image): chain them into another of "
 			+ "those tools, or use list_tool_outputs, get_tool_output and save_tool_output.";
 
-	static String systemPrompt(boolean project, boolean blenderConnected, String blenderAddress) {
-		return systemPrompt0(project) + "\n\n" + (blenderConnected ? BLENDER_CONNECTED
-				: BLENDER_MISSING.formatted(blenderAddress));
-	}
-
-	static final String BLENDER_CONNECTED = """
-			3D assets with Blender: Blender is open and connected (blender_python, blender_scene, blender_view, \
-			blender_export). When a native Neu 3D build needs models (characters, creatures, vehicles, buildings, \
-			furniture, props, weapons, plants, terrain pieces), anything a few built-in primitives would only \
-			approximate, make them in Blender instead of hand-writing vertex arrays:
-			1. Call blender_scene first. The scene may hold the user's own work: build each asset in a new \
-			collection named after it and never change or delete objects you did not make unless asked.
-			2. Model with blender_python in short steps: shaped silhouettes and proportions, bevels and \
-			subdivision where they help, Principled BSDF materials (base color, metallic, roughness, emission) \
-			per distinct surface. Meters, Z up, -Y is the front, the base on z = 0 at the origin, scale applied. \
-			Keep each asset game-ready (usually under 20k triangles).
-			3. Look at it with blender_view from the front, the side and the angle the game camera will use, and \
-			refine until it reads well at that size.
-			4. blender_export it as .glb (in a project under res/models/), then in the UiCanvas load it once in \
-			setup with gpu.model(path) and draw it inside pbr.render { } with pbr.draw(model, transform) for \
-			physically based materials, lights and shadows (gpu.pbr(), the default), or with gpu.render(model, view, transform) \
-			only if the user asked for a non-PBR look. model.fitOnGround(size) scales and grounds it, gpu.orbit frames it, \
-			gpu.contactShadow grounds it visually without pbr, and model.parts exposes its materials. Principled \
-			BSDF base color, metallic, roughness, emission and normal maps carry over to pbr. Re-export with overwrite=true after changes; the canvas reloads on the next run.
-			Simple shapes (floors, walls, boxes, balls, particles) can still use gpu.cube(), gpu.plane() and \
-			gpu.sphere(). Browser apps use the exported .glb with a web 3D library instead.""";
-
-	static final String BLENDER_MISSING = """
-			Blender is not connected (nothing answers on %s), so there are no blender_* tools this run. Build \
-			3D geometry in the canvas script, or load existing .glb, .gltf, .obj or .stl files with gpu.model. If \
-			the user asks for Blender, tell them to open Blender 5.1 or newer with Blender Lab's MCP add-on \
-			enabled and its server started, then ask again.""";
-
-	private static String systemPrompt0(boolean project) {
+	static String systemPrompt(boolean project) {
 		return SYSTEM_PROMPT.formatted(project ? AgentGuidance.PROJECT + """
 				This is a Neu project. Neu provides writable project resources via write_resource and patch_resource \
 				even when the CLI filesystem is read-only. Except for model modules, use those tools for static files including canvas \
@@ -526,7 +720,7 @@ public final class NeuMcpAgentService {
 				""" : """
 				Outside a project use literal Text outputs for static content and set UiCanvas script directly \
 				with MagicHand. Do not create or assume res/.
-				""", AgentGuidance.QUALITY);
+				""", AgentGuidance.QUALITY, CanvasExamples.GPU_PIPELINE);
 	}
 
 	private static final String SYSTEM_PROMPT = """
@@ -679,11 +873,15 @@ public final class NeuMcpAgentService {
 
 			Native Neu graphics only (never for web apps): for games, 3D scenes and renderers, physics or particle simulations, animated \
 			or interactive shader art, visualizers and anything else that redraws every frame, use one UiCanvas \
-			and render on the GPU from its script. setup(Gpu gpu) compiles shaders and creates meshes, \
+			and render on the GPU from its script. %s Keep intermediate passes on the GPU and avoid \
+			per-frame toImage() calls. setup(Gpu gpu) compiles shaders and creates meshes, \
 			textures and render targets once; render(Gpu gpu) draws each frame with GLSL 400 shaders \
 			(fullscreen passes, meshes, instancing for many sprites or particles, ping-pong targets for \
 			simulations); tick(delta) updates game state; draw(Graphics2D g2d) paints the HUD, text and menus on \
-			top of the GPU frame; mouseX, mouseY, keysDown and buttonsDown give input. Call describe_node_type \
+			top of the GPU frame. Keep input and HUD live. For labels on moving objects, declare @Field Gpu \
+			canvasGpu and assign canvasGpu = gpu in setup. In draw, use the previous render's camera and \
+			positions when canvasGpu?.readbackDelayed is true, otherwise use the current render's. \
+			Read input, mouseX, mouseY, keysDown and buttonsDown. Call describe_node_type \
 			UiCanvas for the full Gpu API, and magichand_reference with a query such as 'gpu canvas game' for \
 			worked examples, before writing the script. Render all 3D with gpu.pbr() unless the user asks \
 			otherwise (see below). Use shaders in the canvas whenever the canvas draws something heavy: \
@@ -692,6 +890,29 @@ public final class NeuMcpAgentService {
 			do per-pixel or 3D work with Graphics2D; both are far too slow for real time. Pass outside values in through globals. For procedural modeling, \
 			driving or racing, request magichand_reference query "driving" for mesh and control code, and draw \
 			the resulting meshes with gpu.pbr() unless the user asks for that example's own shader look.
+			- Native games should work with keyboard and controller interchangeably, including menus and restart. \
+			In UiCanvas tick use input.axis('-key:A|key:D|-dpadLeft|dpadRight|leftX|steering') for signed movement, \
+			input.down('key:SPACE|south') for held input and input.pressed('key:R|start') or input.released('south') \
+			for single actions. Pass input to resource helpers. Use input.activeDevice and input.activeSlot for prompts, \
+			keep both bindings live. For local multiplayer use explicit slots starting at 1, e.g. input.axis('leftX',2), \
+			and separate keyboard keys per player. Slot 0 combines controllers. Handle disconnects and missing inputs. \
+			For driving preserve analog steering, throttle (key:W|rt|throttle), brake (key:SPACE|lt|brake) and clutch. \
+			Inspect input.controllers for raw axes and buttons. Make bindings editable when hardware differs, e.g. \
+			axis2[1,-1] maps a pedal from rest to full. Never assume a raw layout from a device name.
+			- For node graphs use InputAction for combined bindings, InputVector (or input.vector(xBinding,yBinding) \
+			in tick) for movement with a radial deadzone, KeyboardInput, ControllerInput, WheelInput and InputDevices \
+			for inspection. ControllerRumble takes InputDevices.device and a Boolean trigger. \
+			Connect UiCanvas ui to input nodes' canvas for scoped input and playtests. Live \
+			nodes need keep_running. Use pressed to gate an action, down for held state, value for analog signals.
+			- Wheel feedback can run continuously while driving. Use the player's feedback setting and game state \
+			(feedbackEnabled && driving) for WheelFeedback.engage. In a canvas, call \
+			input.wheelFeedback(1, [torque:0.0, spring:0.3, damper:0.1, gain:0.08]) each tick while enabled. \
+			Use one writer per wheel with a fixed positive slot. Call input.stopWheelFeedback(1) when feedback \
+			is off, on pause or in menus. \
+			Check input.controller(1).canForceFeedback() for steering feedback and canTrueForce() separately for \
+			experimental Logitech TRUEFORCE. For the latter add trueForce:true, frequency:80, vibration:0.3, road:0.1 \
+			to the same request. Read feedbackMode() and feedbackError() for the result. Keep gain low. \
+			Never enable a motor during automated tests or infer feedback support from rumble or the model name.
 			- For illustrated 2D, look up 'gpu illustrated sprites'. Design the composition before coding. \
 			Pick a focal point, palette, silhouette, light direction and readable text sizes. Use @Field for \
 			shared script state. In setup bake antialiased curves, gradients, highlights and lettering into \
@@ -708,7 +929,7 @@ public final class NeuMcpAgentService {
 			For rock, terrain, masonry and other relief, use PBR with tessellation. Explicitly set heightTexture \
 			and tessellation together. Use 8–16 segments per triangle edge on coarse meshes, fewer on dense \
 			meshes. Scale heightScale to the asset in object units. Check the silhouette and cast shadows at \
-			a grazing angle. Reserve parallax (tessellation: 0) for a user request or a performance fallback. \
+			a grazing angle. Reserve parallax (tessellation: 0) for a user request. \
 			Models from gpu.model keep their glTF materials and maps. Give each surface a deliberate material: \
 			metals metallic 1 with their tint as color, everything else metallic 0; vary roughness. \
 			Ambient occlusion, contact shadows and MSAA anti-aliasing are on by default: leave them on, and set \
@@ -725,12 +946,16 @@ public final class NeuMcpAgentService {
 			ShaderApply's own dynamic inputs) is the right choice for image filters and effects in a processing \
 			pipeline or a module, where an image goes in, a filtered image comes out, and it runs only when its \
 			inputs change (for example a brightness/contrast module or a filter applied to a loaded photo).
-			- Run with keep_running and inspect ui_screenshot at startup and in motion. Use ui_playtest on \
+			- Run with keep_running and inspect ui_screenshot at startup. Use ui_record_video on a window or \
+			UiCanvas ref to check motion. It returns a local MP4 path and ordered previews. Use ui_playtest on \
 			the UiCanvas ref for held input, e.g. steps [{"keys":["w"],"ms":800},{"keys":["w","left"],"ms":450},\
 			{"keys":[],"ms":300}]. Compare against the opposite input from the same start. Check the frames, \
 			camera, response and exception_log. For numerical checks put a short state string in globals['playtest'] \
 			in tick (e.g. position, speed, heading). ui_playtest reports it at each step. Fix and replay. \
-			ui_press_key is only a tap and can be missed by tick.
+			Test controller input too, e.g. steps [{"keys":[],"controllers":[{"slot":1,"axes":{"leftX":0.6,"rt":0.8},\
+			"buttons":["south"]}],"ms":400},{"keys":["a"],"controllers":[],"ms":300},{"keys":[],"ms":200}]. \
+			For wheels use type "wheel" with steering, throttle and brake axes. Verify swap, release and unplug. \
+			Report simulated checks separately from physical hardware tests. ui_press_key is only a tap.
 
 			AI chat apps with UiAgentChat: when the user wants a chat with an AI (a chatbot, an assistant, an \
 			agent that uses the graph), use one UiAgentChat node. It is the whole chat app: sessions and tabs, \

@@ -285,6 +285,7 @@ public final class Shader implements GpuResource {
 	@Override
 	public void delete() {
 		if (!deleted) {
+			gpu.checkDeleteThread();
 			deleted = true;
 			glDeleteProgram(program);
 			gpu.forget(this);

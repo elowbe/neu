@@ -1042,7 +1042,7 @@ public final class BenchmarkDisplay extends Display implements KeyListener {
 						click -> chatRenderer.handleTranscriptClick(clickable, view, click.point()));
 			}
 		}
-		scrollArea(area, amount -> view.scrollBy(-amount * 48f));
+		scrollArea(area, amount -> view.scrollAt(localMouse(), -amount * 48f));
 	}
 
 	/** A finished result's conversation, rebuilt from its saved transcript the way it was shown live. */

@@ -35,11 +35,16 @@ public class Column extends Display implements ContainerDisplay {
 	public float minimumWidth = -1;
 
 	public Column(GraphicsPanel panel, Camera camera) {
-		super(panel, camera, new Box());
-		panel.addDisplay(this);
+		this(panel, camera, true);
+	}
+
+	protected Column(GraphicsPanel panel, Camera camera, boolean register) {
+		super(panel, camera, new Box(), false);
 		focusable = false;
 		movable = false;
 		initializeScrolling();
+		if (register)
+			panel.addDisplay(this);
 	}
 
 	public Column(GraphicsPanel panel, Camera camera, Vector2D position) {

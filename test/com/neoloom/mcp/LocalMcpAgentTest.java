@@ -15,6 +15,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import com.jinteractive.main.AppDirs;
+import com.loom.agent.stats.AgentStats;
 import com.neoloom.main.AgentGuidance;
 import com.neoloom.main.NeuFiles;
 
@@ -44,7 +45,8 @@ public final class LocalMcpAgentTest {
 			        text = ("Let me look.\\n<tool_call>\\n<function=run_magichand>\\n<parameter=script>\\n"
 			                "create TextNode\\n</parameter>\\n<parameter=count>\\n42\\n</parameter>\\n"
 			                "</function>\\n</tool_call>")
-			    json.dump({"text": text, "reasoning": "thinking"}, open(command["output"], "w"))
+			    json.dump({"text": text, "reasoning": "thinking",
+			               "usage": {"input_tokens": 40, "cached_tokens": 8, "output_tokens": 7}}, open(command["output"], "w"))
 			    print("NEU_PROGRESS Generating with LFM3-1.7B", flush=True)
 			    print("NEU_DONE", flush=True)
 			""";
@@ -160,6 +162,8 @@ public final class LocalMcpAgentTest {
 			String token = mcp.issueToken();
 			String answer = new LocalMcpAgent().run(new McpAgent.Request("local:LFM3-1.7B", "medium", "Be helpful.",
 					"Add a text node.", endpoint, token, () -> false), listener);
+			var usage = AgentStats.read(1).models().getFirst();
+			check(usage.input() == 80 && usage.cached() == 16 && usage.generated() == 14, "Both local steps counted");
 			check(answer.equals("The graph says NODES#1."), "The final answer follows the tool result: " + answer);
 			check(text.toString().contains("Let me look.") && !text.toString().contains("<tool_call>"),
 					"Prose is shown, call markup is not: " + text);

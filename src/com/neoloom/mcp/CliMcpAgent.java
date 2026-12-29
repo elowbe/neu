@@ -21,6 +21,7 @@ import org.json.JSONObject;
 
 import com.jinteractive.main.Env;
 import com.loom.CliChatUtil;
+import com.loom.agent.stats.CliUsage;
 
 /**
  * Runs the locally installed Claude Code or Codex CLI as an agent with Neu's
@@ -114,7 +115,8 @@ public final class CliMcpAgent implements McpAgent {
 			env.putIfAbsent("MAX_MCP_OUTPUT_TOKENS", "200000");
 		}
 		ClaudeParser parser = new ClaudeParser(listener);
-		Result result = run(command, request, env, workDir, parser::accept);
+		Result result = run(command, request, env, workDir,
+				CliUsage.claude(request.model(), request.claudeConfigDir(), parser::accept));
 		if (parser.error != null) {
 			throw new IOException(parser.error);
 		}
@@ -187,7 +189,7 @@ public final class CliMcpAgent implements McpAgent {
 					if (block != null && "tool_use".equals(block.optString("type"))) {
 						String name = toolName(block.optString("name"));
 						toolNamesById.put(block.optString("id"), name);
-						listener.onToolCall(name, McpAgent.traceArguments(block.optJSONObject("input")));
+						listener.onToolStart(block.optString("id"), name, block.optJSONObject("input"));
 					}
 				}
 			}
@@ -198,7 +200,7 @@ public final class CliMcpAgent implements McpAgent {
 					JSONObject block = content.optJSONObject(i);
 					if (block != null && "tool_result".equals(block.optString("type"))) {
 						String name = toolNamesById.getOrDefault(block.optString("tool_use_id"), "tool");
-						listener.onToolResult(name, block.optBoolean("is_error", false),
+						listener.onToolEnd(block.optString("tool_use_id"), name, block.optBoolean("is_error", false),
 								toolResultText(block.opt("content")), toolMedia(block.opt("content")));
 					}
 				}
@@ -282,7 +284,12 @@ public final class CliMcpAgent implements McpAgent {
 			command.add(image.toString());
 		}
 		CliChatUtil.addCodexChatOptions(command, request.model(), request.reasoningEffort());
-		if (NeuMcpAgentService.usesCodexVideo(request.model())) {
+		if (request.scoped()) {
+			// Keep provider-side execution and connectors outside a restricted MCP task.
+			command.addAll(List.of("--disable", "shell_tool", "--disable", "unified_exec",
+					"--disable", "apps", "--disable", "plugins", "--disable", "view_image",
+					"--disable", "image_generation", "-c", "web_search=\"disabled\""));
+		} else if (NeuMcpAgentService.usesCodexVideo(request.model())) {
 			// exec has no --video. The connector uploads the original file and gives
 			// video_view a server-side reference, including on follow-up turns.
 			command.addAll(List.of("--enable", "apps",
@@ -307,7 +314,8 @@ public final class CliMcpAgent implements McpAgent {
 		command.add("-");
 
 		CodexParser parser = new CodexParser(listener);
-		Result result = run(command, request, Map.of(TOKEN_ENV, request.token()), workDir, parser::accept);
+		Result result = run(command, request, Map.of(TOKEN_ENV, request.token()), workDir,
+				CliUsage.codex(request.model(), parser::accept));
 		String finalText = Files.isRegularFile(lastMessage)
 				? Files.readString(lastMessage, StandardCharsets.UTF_8).trim()
 				: "";
@@ -378,9 +386,7 @@ public final class CliMcpAgent implements McpAgent {
 			case "mcp_tool_call" -> {
 				String tool = item.optString("tool");
 				if (started) {
-					listener.onToolCall(tool, item.opt("arguments") instanceof JSONObject arguments
-							? McpAgent.traceArguments(arguments)
-							: McpAgent.excerpt(String.valueOf(item.opt("arguments")), McpAgent.TRACE_ARGUMENT_CHARS));
+					listener.onToolStart(item.optString("id"), tool, item.opt("arguments"));
 				} else if (completed) {
 					JSONObject failure = item.optJSONObject("error");
 					JSONObject result = item.optJSONObject("result");
@@ -400,18 +406,18 @@ public final class CliMcpAgent implements McpAgent {
 					if (result != null && preview.isBlank()) {
 						preview = result.optString("structured_content", result.optString("structuredContent"));
 					}
-					listener.onToolResult(tool, isError, preview,
+					listener.onToolEnd(item.optString("id"), tool, isError, preview,
 							result == null ? List.of() : ClaudeParser.toolMedia(result.opt("content")));
 				}
 			}
 			case "command_execution" -> {
 				if (started) {
-					listener.onToolCall("shell", McpAgent.preview(item.optString("command"), 160));
+					listener.onToolStart(item.optString("id"), "shell", item.optString("command"));
 				} else if (completed) {
 					int exit = item.optInt("exit_code", 0);
 					boolean failed = exit != 0 || "failed".equals(item.optString("status"));
 					String output = item.optString("aggregated_output");
-					listener.onToolResult("shell", failed, output.isBlank() ? "Exit code " + exit : output, List.of());
+					listener.onToolEnd(item.optString("id"), "shell", failed, output.isBlank() ? "Exit code " + exit : output, List.of());
 				}
 			}
 			case "error" -> {

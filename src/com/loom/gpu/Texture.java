@@ -201,6 +201,7 @@ public final class Texture implements GpuResource {
 	@Override
 	public void delete() {
 		if (!deleted) {
+			gpu.checkDeleteThread();
 			deleted = true;
 			glDeleteTextures(id);
 			gpu.forget(this);

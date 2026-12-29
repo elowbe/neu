@@ -106,7 +106,7 @@ final class SubmoduleMcpTools {
 						"name", "script"),
 				new JSONObject().put("readOnlyHint", false).put("destructiveHint", true)
 						.put("idempotentHint", false).put("openWorldHint", false),
-				this::editSubmodule));
+				host.editing(this::editSubmodule)));
 
 		server.addTool(new Tool("run_submodule", "Run submodule",
 				"Runs a submodule on its own with the given input values and reports its outputs and any node "
@@ -131,7 +131,7 @@ final class SubmoduleMcpTools {
 				NeuMcpTools.schema(new JSONObject().put("name", name), "name"),
 				new JSONObject().put("readOnlyHint", false).put("destructiveHint", true)
 						.put("idempotentHint", true).put("openWorldHint", false),
-				this::deleteSubmodule));
+				host.editing(this::deleteSubmodule)));
 	}
 
 	// ------------------------------------------------------------------

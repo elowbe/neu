@@ -236,6 +236,7 @@ public final class Mesh implements GpuResource {
 	@Override
 	public void delete() {
 		if (!deleted) {
+			gpu.checkDeleteThread();
 			deleted = true;
 			glDeleteVertexArrays(vao);
 			glDeleteBuffers(vbo);

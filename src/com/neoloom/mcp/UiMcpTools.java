@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
@@ -43,6 +44,7 @@ import com.jinteractive.gui.ContainerDisplay;
 import com.jinteractive.gui.Display;
 import com.jinteractive.gui.SpaceDisplay;
 import com.jinteractive.gui.ValuableDisplay;
+import com.jinteractive.input.Controller;
 import com.jinteractive.main.Camera;
 import com.jinteractive.main.GraphicsPanel;
 import com.jinteractive.main.InputController;
@@ -98,6 +100,8 @@ public final class UiMcpTools {
 				+ "when offset is true.";
 		String waitHelp = "After the action, wait up to this many seconds for the graph to go quiet (branches the "
 				+ "action triggered to finish) before reporting (default " + DEFAULT_WAIT_SECONDS + ").";
+		String captureHelp = "Ref of the window or component to capture from ui_snapshot. Defaults to the "
+				+ "graph's only visible top-level window.";
 		String shotHelp = "Also return a screenshot of the UI after the action (default false).";
 
 		server.addTool(new Tool("ui_snapshot", "Look at the graph's UI",
@@ -120,10 +124,24 @@ public final class UiMcpTools {
 						+ "captures the graph's only top-level window; when there are several, pass the ref of "
 						+ "the one you want (see ui_snapshot).",
 				schema(new JSONObject()
-						.put("target", prop("string", "Ref of the window or component to capture, e.g. the "
-								+ "UiWindow node's ID."))
+						.put("target", prop("string", captureHelp))
 						.put("annotate", prop("boolean", "Draw ref tags and outlines on it (default false)."))),
-				readOnly(), this::windowScreenshot));
+				readOnly(), (args, context) -> captureWindow(args, context, false)));
+
+		server.addTool(new Tool("ui_record_video", "Record a short video of the graph's UI",
+				"Records motion in a running graph (run_graph with keep_running=true). Captures the same visible "
+						+ "area as ui_screenshot. Returns a local silent MP4 path and chronological preview frames. "
+						+ "Requires FFmpeg with libx264 and ffprobe.",
+				schema(new JSONObject()
+						.put("target", prop("string", captureHelp))
+						.put("duration_seconds", prop("integer", "Seconds to record (default 3).")
+								.put("minimum", 1).put("maximum", UiVideoRecorder.MAX_SECONDS))
+						.put("fps", prop("integer", "Frames per second (default 12).")
+								.put("minimum", 2).put("maximum", UiVideoRecorder.MAX_FPS))
+						.put("annotate", prop("boolean", "Draw ref tags and outlines (default false)."))),
+				new JSONObject().put("readOnlyHint", false).put("destructiveHint", false)
+						.put("idempotentHint", false).put("openWorldHint", false),
+				(args, context) -> captureWindow(args, context, true)));
 
 		server.addTool(new Tool("ui_click", "Click the graph's UI",
 				"Moves the mouse onto a UI component and clicks it, the way the user would, then waits for what "
@@ -168,7 +186,9 @@ public final class UiMcpTools {
 				action(), this::pressKey));
 
 		server.addTool(new Tool("ui_playtest", "Play a sequence on a live UiCanvas",
-				"Clicks the canvas to focus it if needed. Holds simultaneous keys across game ticks. Returns a "
+				"Holds keys and optional simulated controllers across game ticks without clicking or changing focus. "
+						+ "When any step specifies controllers, each step replaces the devices for this canvas only "
+						+ "(omitted or [] disconnects them). Physical devices resume at the end. Returns a "
 						+ "cropped frame before and after each step, optional script telemetry from globals['playtest'], "
 						+ "and node errors. Keys shared by consecutive steps stay down. All are released at the end.",
 				schema(new JSONObject().put("target", prop("string", "UiCanvas ref from ui_snapshot."))
@@ -176,6 +196,15 @@ public final class UiMcpTools {
 								.put("minItems", 1).put("maxItems", 3).put("items", schema(new JSONObject()
 										.put("keys", prop("array", "0–6 keys as in ui_press_key. Empty means coast.")
 												.put("items", new JSONObject().put("type", "string")).put("maxItems", 6))
+										.put("controllers", prop("array", "Virtual devices for this step. Use keys=[] for controller alone.")
+												.put("items", schema(new JSONObject()
+														.put("slot", prop("integer", "Player slot, starting at 1.").put("minimum", 1))
+														.put("type", prop("string", "Device type, default gamepad.")
+																.put("enum", List.of("gamepad", "wheel", "pedals", "joystick")))
+														.put("axes", prop("object", "leftX, leftY, rightX, rightY, steering or axis0 in -1..1. lt, rt, throttle, brake, clutch in 0..1.")
+																.put("additionalProperties", new JSONObject().put("type", "number")))
+														.put("buttons", prop("array", "Held buttons, e.g. south, start, dpadLeft, button0.")
+																.put("items", new JSONObject().put("type", "string"))), "slot")))
 										.put("ms", prop("integer", "Duration in milliseconds, 40–3000.")
 												.put("minimum", 40).put("maximum", 3000)), "keys", "ms")))
 						.put("screenshots", prop("boolean", "Include the frames (default true).")), "target", "steps"),
@@ -231,7 +260,7 @@ public final class UiMcpTools {
 		return inspectedFrame(graph.graph, out.toString().trim(), shot);
 	}
 
-	private ToolResult windowScreenshot(JSONObject arguments, CallContext context) throws Exception {
+	private ToolResult captureWindow(JSONObject arguments, CallContext context, boolean video) throws Exception {
 		NeuGraph graph = requireGraph(context);
 		List<Element> elements = elements(graph.graph);
 		GraphicsPanel panel = panel(elements);
@@ -260,22 +289,61 @@ public final class UiMcpTools {
 			return ToolResult.error("Component " + element.ref + " is hidden or has no size, so there is nothing "
 					+ "to capture.");
 		}
-		List<Element> inside = elements.stream().filter(e -> e == element || within(e.display, element.display))
-				.toList();
+		boolean annotate = arguments.optBoolean("annotate", false);
+		if (video) {
+			return recordVideo(graph.graph, panel, element, annotate, arguments, context);
+		}
 		Shot shot;
 		try {
-			shot = screenshot(panel, inside, arguments.optBoolean("annotate", false), false, element.screen);
+			shot = screenshot(panel, inside(elements, element), annotate, false, element.screen);
 		} catch (IllegalArgumentException e) {
 			return ToolResult.error(e.getMessage());
 		}
 		return inspectedFrame(graph.graph, element.line().strip() + "\n" + shot.caption(), shot);
 	}
 
+	private static List<Element> inside(List<Element> elements, Element target) {
+		return elements.stream().filter(e -> within(e.display, target.display)).toList();
+	}
+
+	private ToolResult recordVideo(Graph graph, GraphicsPanel panel, Element target, boolean annotate,
+			JSONObject arguments, CallContext context) throws Exception {
+		int seconds = arguments.optBigDecimal("duration_seconds", BigDecimal.valueOf(3)).intValueExact();
+		int fps = arguments.optBigDecimal("fps", BigDecimal.valueOf(12)).intValueExact();
+		Runnable check = () -> {
+			ensureNotCancelled(context);
+			if (!graph.isRunning || target.display.isDestroyed() || !target.display.isEffectivelyVisible()) {
+				throw new IllegalStateException("Recording target stopped or disappeared. Check ui_snapshot.");
+			}
+		};
+		UiVideoRecorder recorder = new UiVideoRecorder(seconds, fps, check, () -> onEdt(() -> {
+			check.run();
+			Rectangle crop = screenBounds(target.display)
+					.intersection(new Rectangle(0, 0, panel.getWidth(), panel.getHeight()));
+			BufferedImage frame = paintCrop(panel, crop);
+			if (annotate) {
+				Graphics2D g = frame.createGraphics();
+				try {
+					annotate(g, inside(elements(graph), target), crop, 1);
+				} finally {
+					g.dispose();
+				}
+			}
+			return frame;
+		}));
+		UiVideoRecorder.Clip clip = recorder.record();
+		String caption = target.line().strip() + "\n" + clip.description() + nodeErrors(graph);
+		return ToolResult.images(caption, clip.previews(), false);
+	}
+
 	/** Rendering a frame may itself expose a script or shader failure. */
 	private static ToolResult inspectedFrame(Graph graph, String caption, Shot shot) {
+		return ToolResult.image(caption + nodeErrors(graph), shot.png(), "image/png");
+	}
+
+	private static String nodeErrors(Graph graph) {
 		List<String> errors = NeuMcpTools.collectErrors(graph);
-		String note = errors.isEmpty() ? "" : "\nNode errors:\n" + String.join("\n", errors);
-		return ToolResult.image(caption + note, shot.png(), "image/png");
+		return errors.isEmpty() ? "" : "\nNode errors:\n" + String.join("\n", errors);
 	}
 
 	private ToolResult click(JSONObject arguments, CallContext context) throws Exception {
@@ -377,7 +445,33 @@ public final class UiMcpTools {
 		});
 	}
 
-	private record Step(Map<Integer, Character> keys, int ms) {
+	private record Step(Map<Integer, Character> keys, List<Controller> controllers, int ms) {
+		private static List<Controller> controllers(JSONArray devices) {
+			Map<Integer, Controller> ordered = new java.util.TreeMap<>();
+			for (int i = 0; i < devices.length(); i++) {
+				JSONObject device = devices.getJSONObject(i);
+				int slot = device.getInt("slot");
+				if (!(device.get("slot") instanceof Number n) || n.doubleValue() != slot || ordered.containsKey(slot))
+					throw new IllegalArgumentException("Each controller needs a unique positive integer slot.");
+				Map<String, Number> axes = new LinkedHashMap<>();
+				if (device.has("axes")) {
+					JSONObject values = device.getJSONObject("axes");
+					for (String key : values.keySet()) {
+						if (!(values.get(key) instanceof Number value))
+							throw new IllegalArgumentException("Expected a numeric axis: " + key);
+						axes.put(key, value);
+					}
+				}
+				List<String> buttons = new ArrayList<>();
+				if (device.has("buttons")) {
+					JSONArray names = device.getJSONArray("buttons");
+					for (int j = 0; j < names.length(); j++) buttons.add(names.getString(j));
+				}
+				ordered.put(slot, Controller.virtual(slot, device.optString("type", "gamepad"), axes, buttons));
+			}
+			return List.copyOf(ordered.values());
+		}
+
 		static List<Step> parse(JSONArray steps) {
 			if (steps.isEmpty() || steps.length() > 3) {
 				throw new IllegalArgumentException("Give 1–3 steps.");
@@ -399,7 +493,7 @@ public final class UiMcpTools {
 						throw new IllegalArgumentException("Unknown or duplicate key: " + name);
 					}
 				}
-				parsed.add(new Step(keys, ms));
+				parsed.add(new Step(keys, step.has("controllers") ? controllers(step.getJSONArray("controllers")) : null, ms));
 			}
 			return parsed;
 		}
@@ -414,22 +508,25 @@ public final class UiMcpTools {
 			return ToolResult.error(header(graph, elements));
 		}
 		Point point = resolvePoint(new JSONObject().put("target", arguments.getString("target")), elements, panel);
-		if (!(point.display instanceof CanvasDisplay canvas) || canvas.canvas == null) {
+		if (!(point.display instanceof CanvasDisplay canvas) || !canPlaytest(canvas)) {
 			return ToolResult.error("Target a live UiCanvas from ui_snapshot.");
 		}
 		ensureNotCancelled(context);
-		if (!canvas.isFocused()) {
-			clickAt(panel, point, MouseEvent.BUTTON1, false);
-		}
 		Map<Integer, Character> held = new LinkedHashMap<>();
 		List<BufferedImage> frames = new ArrayList<>();
 		StringBuilder out = new StringBuilder("UiCanvas ").append(point.element.ref);
 		boolean capture = arguments.optBoolean("screenshots", true);
+		boolean simulate = steps.stream().anyMatch(step -> step.controllers != null);
+		canvas.getInputSource().beginPlaytest();
 		try {
+			onEdt(() -> {
+				if (canPlaytest(canvas)) canvas.canvas.clearKeys();
+				return null;
+			});
 			for (int i = 0; i <= steps.size(); i++) {
 				ensureNotCancelled(context);
-				if (!graph.isRunning || canvas.isDestroyed() || !canvas.isFocused()) {
-					return ToolResult.error("Canvas stopped or lost keyboard focus. Check ui_snapshot.");
+				if (!graph.isRunning || !canPlaytest(canvas)) {
+					return ToolResult.error("Canvas stopped, hidden or disabled. Check ui_snapshot.");
 				}
 				out.append("\n").append(i == 0 ? "Before" : "After " + arguments.getJSONArray("steps").get(i - 1));
 				if (capture) {
@@ -443,15 +540,20 @@ public final class UiMcpTools {
 					break;
 				}
 				Step step = steps.get(i);
+				if (simulate) canvas.getInputSource().simulate(step.controllers == null ? List.of() : step.controllers);
 				changeKeys(canvas, held, step.keys);
 				long end = System.nanoTime() + step.ms * 1_000_000L;
-				while (System.nanoTime() < end && graph.isRunning && !canvas.isDestroyed() && canvas.isFocused()) {
+				while (System.nanoTime() < end && graph.isRunning && canPlaytest(canvas)) {
 					ensureNotCancelled(context);
 					Thread.sleep(Math.clamp((end - System.nanoTime()) / 1_000_000L, 1, FRAME_MS));
 				}
 			}
 		} finally {
-			changeKeys(canvas, held, Map.of());
+			try {
+				changeKeys(canvas, held, Map.of());
+			} finally {
+				canvas.getInputSource().endPlaytest();
+			}
 		}
 		List<String> errors = NeuMcpTools.collectErrors(graph);
 		out.append(errors.isEmpty() ? "\nNo node errors." : "\n" + String.join("\n", errors));
@@ -462,22 +564,25 @@ public final class UiMcpTools {
 		return ToolResult.images(out.toString(), images, !errors.isEmpty());
 	}
 
-	/** Target only this canvas. Release directly even after a focus change, which filters normal key events. */
+	private static boolean canPlaytest(CanvasDisplay canvas) {
+		return canvas.canvas != null && canvas.isEnabled() && canvas.isEffectivelyVisible();
+	}
+
 	private static void changeKeys(CanvasDisplay canvas, Map<Integer, Character> held, Map<Integer, Character> next)
 			throws Exception {
 		onEdt(() -> {
 			for (int code : new ArrayList<>(held.keySet())) {
 				if (!next.containsKey(code)) {
-					canvas.canvas.keyUp(new KeyEvent(canvas.graphicsPanel, KeyEvent.KEY_RELEASED,
+					canvas.playtestKey(new KeyEvent(canvas.graphicsPanel, KeyEvent.KEY_RELEASED,
 							System.currentTimeMillis(), 0, code, held.remove(code)));
 				}
 			}
 			for (var key : next.entrySet()) {
-				if (!canvas.isFocused() || canvas.isDestroyed()) {
-					throw new IllegalStateException("Canvas lost focus.");
+				if (!canPlaytest(canvas)) {
+					throw new IllegalStateException("Canvas stopped, hidden or disabled.");
 				}
 				if (held.putIfAbsent(key.getKey(), key.getValue()) == null) {
-					canvas.keyPressed(new KeyEvent(canvas.graphicsPanel, KeyEvent.KEY_PRESSED,
+					canvas.playtestKey(new KeyEvent(canvas.graphicsPanel, KeyEvent.KEY_PRESSED,
 							System.currentTimeMillis(), 0, key.getKey(), key.getValue()));
 				}
 			}
@@ -1169,18 +1274,21 @@ public final class UiMcpTools {
 	/** Paint only the requested area. Encode after releasing keys so compression does not extend a hold. */
 	private static BufferedImage capturePanel(GraphicsPanel panel, Rectangle area) throws Exception {
 		Rectangle crop = area.intersection(new Rectangle(0, 0, panel.getWidth(), panel.getHeight()));
+		return onEdt(() -> paintCrop(panel, crop));
+	}
+
+	/** Called on the event thread with the visible part of the target. */
+	private static BufferedImage paintCrop(GraphicsPanel panel, Rectangle crop) {
 		if (crop.isEmpty()) throw new IllegalArgumentException("Canvas is outside the visible area.");
-		return onEdt(() -> {
-			BufferedImage image = new BufferedImage(crop.width, crop.height, BufferedImage.TYPE_INT_RGB);
-			Graphics2D g = image.createGraphics();
-			try {
-				g.translate(-crop.x, -crop.y);
-				panel.paint(g);
-			} finally {
-				g.dispose();
-			}
-			return image;
-		});
+		BufferedImage image = new BufferedImage(crop.width, crop.height, BufferedImage.TYPE_INT_RGB);
+		Graphics2D g = image.createGraphics();
+		try {
+			g.translate(-crop.x, -crop.y);
+			panel.paint(g);
+		} finally {
+			g.dispose();
+		}
+		return image;
 	}
 
 	private record Shot(byte[] png, String caption) {

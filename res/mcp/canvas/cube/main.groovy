@@ -3,6 +3,7 @@ import groovy.transform.Field
 @Field Shader lit
 
 void setup(Gpu gpu){
+  gpu.pipelinedReadback = true
   gpu.clearColor = [0.08, 0.09, 0.12]
   lit = gpu.shader(Res.text('res/canvas/scene/shaders/lit.vert'), Res.text('res/canvas/scene/shaders/lit.frag'))
 }

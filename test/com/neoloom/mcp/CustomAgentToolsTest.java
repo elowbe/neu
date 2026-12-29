@@ -10,6 +10,8 @@ import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.jinteractive.main.AppDirs;
+import com.loom.agent.stats.AgentStats;
 import com.neoloom.mcp.McpClient.CallResult;
 import com.neoloom.mcp.McpClient.ToolInfo;
 
@@ -34,6 +36,8 @@ public final class CustomAgentToolsTest {
 	@Test
 	void regression() throws Exception {
 		Path dir = Files.createTempDirectory("agent-tools");
+		System.setProperty("app.dir", dir.toString());
+		AppDirs.init("CustomAgentToolsTest");
 		Path file = dir.resolve("My Echo.neu");
 		Files.writeString(file, PASSTHROUGH);
 
@@ -43,6 +47,9 @@ public final class CustomAgentToolsTest {
 		CustomAgentTool tool = new CustomAgentTool(null, "echo_text", file.toString(), "Echoes text back.", false);
 		List<CustomAgentTool> round = CustomAgentTool.fromJson(new JSONArray(CustomAgentTool.toJson(List.of(tool)).toString()));
 		check(round.equals(List.of(tool)), "settings round trip keeps enabled=false: " + round);
+		var legacy = CustomAgentTool.toJson(List.of(tool));
+		legacy.getJSONObject(0).remove("id");
+		check(CustomAgentTool.fromJson(legacy).equals(CustomAgentTool.fromJson(legacy)), "stable ID for older settings");
 		String signature = CustomAgentTool.signature(file.toString());
 		check(signature != null && signature.contains("first text Text") && signature.contains("echo Text"),
 				"signature: " + signature);
@@ -91,6 +98,14 @@ public final class CustomAgentToolsTest {
 			check(again.isError() && again.text().contains("overwrite"), "no silent overwrite: " + again.text());
 			CallResult defaults = client.callTool("echo_text", new JSONObject(), Duration.ofSeconds(60));
 			check(!defaults.isError() && defaults.text().contains("hi"), "defaults: " + defaults.text());
+
+			var stats = AgentStats.read(1);
+			check(stats.servers().isEmpty(), "Neu itself is not a user-defined server");
+			check(stats.tools().size() == 1, "built-in output tools excluded");
+			var echo = stats.tools().getFirst();
+			check(echo.source().name().equals("echo_text") && echo.source().filename().equals("My Echo.neu"),
+					"stored tool name and graph filename");
+			check(echo.count() == 4 && echo.errors() == 1, "count successful and failed .neu calls once");
 
 			server.removeTool("echo_text");
 			check(client.listTools().stream().noneMatch(t -> t.name().equals("echo_text")), "removed");

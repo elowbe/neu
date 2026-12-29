@@ -11,6 +11,8 @@ import java.awt.GraphicsEnvironment;
 import java.awt.IllegalComponentStateException;
 import java.awt.Point;
 import java.awt.RenderingHints;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.KeyListener;
 import java.awt.geom.AffineTransform;
@@ -42,6 +44,7 @@ import org.codehaus.groovy.runtime.StackTraceUtils;
 import com.jinteractive.render.vulkan.VulkanPanelRenderer;
 
 import com.jinteractive.gui.Column;
+import com.jinteractive.gui.CanvasDisplay;
 import com.jinteractive.gui.Display;
 import com.jinteractive.gui.InputDisplay;
 import com.jinteractive.gui.LanguageDefinition;
@@ -51,6 +54,7 @@ import com.jinteractive.gui.Row;
 import com.jinteractive.gui.Settings;
 import com.jinteractive.gui.keyboard.KeyboardDisplay;
 import com.jinteractive.gui.nodes.Node;
+import com.jinteractive.input.InputSource;
 import com.jinteractive.math.Vector2D;
 import com.jinteractive.gui.FileDropTarget;
 
@@ -91,6 +95,17 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 	float frames;
 	public boolean drawGrid = true;
 	private InputController input = new InputController(this);
+	private final InputSource gameInput = new InputSource();
+	private final DisplaySleep displaySleep = new DisplaySleep(this);
+
+	/** Panel-scoped graph input. A canvas has its own source for focus and playtesting. */
+	public InputSource getGameInput() {
+		return gameInput;
+	}
+
+	public boolean hasInputFocus() {
+		return GraphicsEnvironment.isHeadless() || isFocusOwner();
+	}
 	/** Pointer capture (hidden cursor + relative movement) for displays on this panel. */
 	private final PointerLock pointerLock = new PointerLock(this);
 	/**
@@ -287,6 +302,19 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 		LanguageDefinition.init();
 		this.targetFPS = targetFPS;
 		setFocusable(true);
+		gameInput.setFocused(hasInputFocus());
+		addFocusListener(new FocusAdapter() {
+			@Override public void focusGained(FocusEvent event) {
+				gameInput.setFocused(true);
+			}
+
+			@Override public void focusLost(FocusEvent event) {
+				gameInput.setFocused(false);
+				displaySleep.update(false);
+				if (Display.getFocused() instanceof CanvasDisplay canvas && canvas.graphicsPanel == GraphicsPanel.this)
+					canvas.clearInput();
+			}
+		});
 		addKeyListener(this);
 		addKeyListener(new Keyboard());
 
@@ -661,11 +689,23 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 		tickStop = true;
 	}
 
+	/**
+	 * Keep the render cadence anchored when a frame misses its slot by a few
+	 * milliseconds. Bound the correction to a quarter frame, and start fresh
+	 * after a stall. Simulation deltas still use actual elapsed time.
+	 */
+	static long nextRenderDeadline(long start, long previousDeadline, long period) {
+		long late = start - previousDeadline;
+		long correction = late > 0 && late < period ? Math.min(late, period / 4) : 0;
+		return start + period - correction;
+	}
+
 	public void startRenderLoop() {
 		long targetGameTime = (long) (1d / (Math.max(1, targetFPS) / 1e9d));
 
 		double gameTimeFactor = 1e-9d;
 		long frameStartTime = System.nanoTime();
+		long deadline = frameStartTime;
 		double previousTime = frameStartTime;
 		double frames = 0;
 		long elapsed = System.nanoTime();
@@ -692,7 +732,8 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 			presentFrame();
 			rendering = false;
 
-			awaitFrameDeadline(frameStartTime, targetGameTime);
+			deadline = nextRenderDeadline(frameStartTime, deadline, targetGameTime);
+			awaitFrameDeadline(frameStartTime, deadline - frameStartTime);
 
 			previousTime = frameStartTime;
 			frameStartTime = System.nanoTime();
@@ -706,6 +747,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 
 		double gameTimeFactor = 1e-9d;
 		long frameStartTime = System.nanoTime();
+		long deadline = frameStartTime;
 		double previousTime = frameStartTime;
 		double frames = 0;
 		long elapsed = System.nanoTime();
@@ -740,7 +782,8 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 			}
 			rendering = false;
 
-			awaitFrameDeadline(frameStartTime, targetGameTime);
+			deadline = nextRenderDeadline(frameStartTime, deadline, targetGameTime);
+			awaitFrameDeadline(frameStartTime, deadline - frameStartTime);
 
 			previousTime = frameStartTime;
 			frameStartTime = System.nanoTime();
@@ -765,6 +808,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 	public void stop() {
 		// new Exception().printStackTrace();
 		gameRunning = false;
+		displaySleep.update(false);
 
 		// System.out.println("threads sent stop signal");
 //		while(!tickStop || !drawStop) {
@@ -924,6 +968,10 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 		// host's single-key shortcuts (Delete removing a selection, F-keys) do not fire while typing
 		// into it. Shortcuts with Ctrl/Cmd still reach the host as well.
 		Display focused = Display.getFocused();
+		// Do not feed text typed into editors or chat boxes to a running graph.
+		if (e.getID() == KeyEvent.KEY_RELEASED) gameInput.key(e.getKeyCode(), false);
+		if (e.getID() == KeyEvent.KEY_PRESSED && (focused == null || !(focused instanceof KeyListener)
+				|| focused instanceof CanvasDisplay)) gameInput.key(e.getKeyCode(), true);
 		if (focused instanceof KeyListener owner && focused.graphicsPanel == this && focused.ownsKeyboard()
 				&& !e.isControlDown() && !e.isMetaDown()) {
 			try {
@@ -1357,6 +1405,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 		} catch (Exception e) {
 			e.printStackTrace();
 		}
+		boolean keepDisplayAwake = false;
 		try {
 
 //			for (int c = cameras.size() - 1; c >= 0; c--) {
@@ -1386,6 +1435,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 						display.graphicsPanel = this;
 						long time = System.currentTimeMillis();
 						display.tick(delta);
+						keepDisplayAwake = keepDisplayAwake || display.requestsDisplayAwake();
 					} else {
 						removeDisplay(display);
 					}
@@ -1410,6 +1460,7 @@ public abstract class GraphicsPanel extends JPanel implements KeyListener, Input
 			e.printStackTrace();
 			// StackTraceUtils.deepSanitize(e).printStackTrace();
 		}
+		displaySleep.update(keepDisplayAwake);
 		getCamera().tick(delta);
 		cameras.get(0).canZoom = true;
 		cameras.get(0).canPan = true;

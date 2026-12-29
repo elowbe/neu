@@ -38,14 +38,19 @@ public final class AgentSession {
 	 * @throws ConfigLockedException if the session is bound to another directory
 	 */
 	public synchronized String begin(String claudeConfigDir) {
+		bind(claudeConfigDir);
+		activeRuns++;
+		return boundClaudeConfigDir();
+	}
+
+	/** Restore a conversation's account without bringing an old run back to life. */
+	public synchronized void bind(String claudeConfigDir) {
 		String requested = normalizeConfigDir(claudeConfigDir);
 		if (started && !Objects.equals(this.claudeConfigDir, requested)) {
 			throw new ConfigLockedException(this.claudeConfigDir, requested);
 		}
 		started = true;
 		this.claudeConfigDir = requested;
-		activeRuns++;
-		return boundClaudeConfigDir();
 	}
 
 	/** Marks the end of a run started with {@link #begin(String)}. */

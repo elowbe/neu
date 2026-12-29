@@ -114,12 +114,7 @@ public class InputController extends MouseAdapter implements MouseWheelListener 
 		if (isPointerLocked()) {
 			// While captured the pointer reports relative movement; the position stays on
 			// the capturing display so hover, clicks and the wheel keep going to it.
-			PointerLock lock = graphicsPanel.getPointerLock();
-			lock.onPointerEvent(event);
-			Vector2D anchor = lock.anchor();
-			if (anchor != null) {
-				setLockedMousePosition(anchor.x, anchor.y);
-			}
+			graphicsPanel.getPointerLock().onPointerEvent();
 			return;
 		}
 		mousex = event.getX();

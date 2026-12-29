@@ -47,6 +47,16 @@ public final class HostDialogs {
 					JOptionPane.PLAIN_MESSAGE, null, null, initial));
 	}
 
+	/** {@code done} gets the chosen option's index, or -1 when the dialog is dismissed. */
+	public static void choose(String title, String message, String[] options, Consumer<Integer> done) {
+		Host dialogs = host;
+		if (dialogs != null)
+			dialogs.choose(title, message, options, choice -> done.accept(choice == null ? -1 : choice));
+		else
+			done.accept(JOptionPane.showOptionDialog(null, message, title, JOptionPane.DEFAULT_OPTION,
+					JOptionPane.QUESTION_MESSAGE, null, options, options[0]));
+	}
+
 	public static void confirm(String title, String message, Consumer<Boolean> done) {
 		Host dialogs = host;
 		if (dialogs != null)

@@ -5,15 +5,21 @@ import org.junit.jupiter.api.Test;
 import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
+import com.jinteractive.input.Controller;
+import com.jinteractive.input.GameInput;
+import com.jinteractive.input.InputSource;
 import com.loom.ProjectResources;
 import com.loom.gpu.CanvasGpuRenderer;
 import com.neoloom.main.GraphRuntimeJarBuilder;
@@ -24,6 +30,33 @@ import groovy.lang.Script;
 
 /** Runs the actual agent example. Pass -Ddriving.frame=path.png to also test OpenGL 4.0. */
 public final class CanvasExamplesTest {
+	@Test
+	void standaloneGpuExamples() throws Throwable {
+		checkStandalone(resource("driving.groovy"));
+		// MagicHand stores Groovy as one escaped string, on a canvas or a connected Text node.
+		for (String line : resource("magichand-examples.txt").lines().toList()) {
+			if (!line.contains("void render(Gpu gpu)")) continue;
+			String command = line.startsWith("set @canvas") ? "set @canvas \"script\" " : "set ";
+			String quoted = line.substring(line.indexOf(command) + command.length());
+			checkStandalone((String) new JSONTokener(quoted).nextValue());
+		}
+	}
+
+	private static String resource(String name) throws IOException {
+		try (var in = CanvasExamplesTest.class.getResourceAsStream("/mcp/" + name)) {
+			return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+		}
+	}
+
+	private static void checkStandalone(String source) throws Throwable {
+		check(source.contains("gpu.pipelinedReadback = true"), "Missing pipeline in " + source.lines().findFirst());
+		Script script = compileSource(source);
+		if (System.getProperty("driving.frame") != null) {
+			script.setProperty("globals", new HashMap<>(Map.of("celebrate_trigger", true)));
+			render(script);
+		}
+	}
+
 	@Test
 	void regression() throws Throwable {
 		Path work = Files.createTempDirectory("neu-starters");
@@ -82,6 +115,35 @@ public final class CanvasExamplesTest {
 		check(field(script, "z") > 0 && field(script, "heading") < 0, "Reverse steering");
 		drive(script, 1, 60, KeyEvent.VK_R);
 		check(field(script, "x") == 0 && field(script, "z") == 0 && field(script, "heading") == 0, "Reset");
+		drive(script, 60, 60, List.of(Controller.virtual(1, "gamepad", Map.of("leftX", -1, "rt", 1), List.of())));
+		check(Math.abs(field(script, "x") - left) < .02, "Equivalent gamepad controls");
+		drive(script, 1, 60, List.of(Controller.virtual(1, "gamepad", Map.of(), List.of("start"))));
+		check(field(script, "speed") == 0 && field(script, "x") == 0, "Controller reset");
+		drive(script, 60, 60, List.of(Controller.virtual(1, "wheel", Map.of("steering", .5), List.of()),
+				Controller.virtual(2, "pedals", Map.of("throttle", .5), List.of())));
+		check(field(script, "x") > 0 && field(script, "speed") > 0 && field(script, "speed") < fast,
+				"Wheel and separate analog pedal");
+		drive(script, 60, 60, List.of(Controller.virtual(2, "pedals", Map.of("brake", .6), List.of())));
+		check(field(script, "speed") == 0, "Wheel brake");
+
+		// Advertise both modes in a simulated input source. No physical output is possible.
+		var wheel = new Controller(1, -1, "Test wheel", "wheel", 0, 0, 1, 0, 0,
+				Map.of("steering", .25), Set.of(), false, true, true, "off", "");
+		var devices = List.of(wheel);
+		drive(script, 2, 60, devices, KeyEvent.VK_F);
+		drive(script, 2, 60, devices);
+		check(field(script, "feedbackWheel") == wheel.id(), "Centering persists after key up");
+		drive(script, 1, 60, devices, KeyEvent.VK_T);
+		drive(script, 2, 60, devices);
+		check(field(script, "feedbackWheel") == wheel.id()
+				&& Boolean.TRUE.equals(((Script) script.getProperty("driver")).getProperty("useTrueForce")),
+				"TRUEFORCE replaces centering and persists after key up");
+		drive(script, 1, 60, devices, KeyEvent.VK_T);
+		check(field(script, "feedbackWheel") == 0, "Second press stops feedback");
+		drive(script, 1, 60, devices, KeyEvent.VK_F);
+		drive(script, 1, 60, List.of(new Controller(1, -2, "Replacement", "wheel", 0, 0, 1, 0, 0,
+				wheel.axes(), Set.of(), false, true, true, "off", "")));
+		check(field(script, "feedbackWheel") == 0, "Feedback stays off on a replacement wheel");
 	}
 
 	private static void testExamples(Path root) throws Throwable {
@@ -134,12 +196,17 @@ public final class CanvasExamplesTest {
 	}
 
 	private static Script compile(String name) throws IOException {
+		return compileSource(Res.text("res/examples/" + name + ".groovy"));
+	}
+
+	private static Script compileSource(String source) {
 		Script script = new GroovyShell().parse("import java.awt.*; import java.awt.event.*; "
 				+ "import com.jinteractive.gui.*; import com.jinteractive.main.*; import com.jinteractive.math.*; "
 				+ "import com.loom.graph.*; import com.loom.*; import com.loom.gpu.*; import groovy.transform.Field;\n"
-				+ Res.text("res/examples/" + name + ".groovy"));
+				+ source);
 		script.setProperty("globals", new HashMap<>());
 		script.setProperty("keysDown", Set.of());
+		script.setProperty("input", GameInput.EMPTY);
 		script.setProperty("uiWidth", 960);
 		script.setProperty("uiHeight", 600);
 		script.run();
@@ -147,7 +214,10 @@ public final class CanvasExamplesTest {
 	}
 
 	private static BufferedImage render(Script script) throws Throwable {
-		try (var renderer = new CanvasGpuRenderer(g -> script.invokeMethod("setup", g),
+		try (var renderer = new CanvasGpuRenderer(g -> {
+			script.invokeMethod("setup", g);
+			check(g.isPipelinedReadback(), "Canvas setup must enable pipelined readback");
+		},
 				g -> script.invokeMethod("render", g), message -> { throw new AssertionError(message); })) {
 			var frame = renderer.frame(960, 600, 0, 0, false, 15000);
 			check(frame != null, "Missing first frame");
@@ -158,8 +228,22 @@ public final class CanvasExamplesTest {
 	}
 
 	private static void drive(Script script, int frames, int fps, Integer... keys) {
+		drive(script, frames, fps, List.of(), keys);
+	}
+
+	private static void drive(Script script, int frames, int fps, List<Controller> devices, Integer... keys) {
 		script.setProperty("keysDown", Set.of(keys));
-		for (int i = 0; i < frames; i++) script.invokeMethod("tick", 1f / fps);
+		InputSource source = new InputSource();
+		source.simulate(List.of());
+		source.setFocused(true);
+		try (var reader = source.open()) {
+			for (int code : keys) source.key(code, true);
+			source.simulate(devices);
+			for (int i = 0; i < frames; i++) {
+				script.setProperty("input", reader.read());
+				script.invokeMethod("tick", 1f / fps);
+			}
+		}
 	}
 
 	private static double field(Script script, String name) {

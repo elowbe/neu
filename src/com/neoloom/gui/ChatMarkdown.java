@@ -15,7 +15,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.jinteractive.main.Fonts;
-import com.neoloom.main.Neu;
 
 /**
  * Lays out and paints chat text with the markdown agents actually write:
@@ -37,14 +36,10 @@ final class ChatMarkdown {
 	static final String HIT_COPY = "copy";
 	static final String HIT_TOGGLE = "toggle";
 
-	static final Color TEXT = new Color(0xF0F6FC);
-	static final Color MUTED = new Color(0x7D8590);
-	static final Color LINK = new Color(0x58A6FF);
-	static final Color LINK_HOVER = new Color(0x79C0FF);
-	static final Color CODE_TEXT = new Color(0xFFA657);
-	static final Color CODE_BG = new Color(0x161B22);
-	static final Color CODE_BORDER = new Color(0x30363D);
-	static final Color CODE_BLOCK_TEXT = new Color(0xE6EDF3);
+	private static final Color TEXT = NeuUI.TEXT;
+	private static final Color MUTED = NeuUI.MUTED;
+	static final Color CODE_TEXT = NeuUI.mix(AgentStyle.ACCENT_TEXT, TEXT, 0.55f);
+	private static final Color CODE_BORDER = AgentStyle.BORDER;
 
 	private static final int LINE_GAP = 2;
 	private static final int CODE_PAD = 8;
@@ -666,7 +661,7 @@ final class ChatMarkdown {
 			r.translate(ox, oy);
 			switch (deco.kind) {
 			case Deco.CODE_BG:
-				g.setColor(CODE_BG);
+				g.setColor(NeuUI.PANEL);
 				g.fillRoundRect(r.x, r.y, r.width, r.height, 10, 10);
 				g.setColor(CODE_BORDER);
 				g.drawRoundRect(r.x, r.y, r.width, r.height, 10, 10);
@@ -722,7 +717,7 @@ final class ChatMarkdown {
 					Rectangle r = new Rectangle(x, top, seg.width, line.height);
 					boolean hover = r.contains(mouseX, mouseY);
 					g.setFont(theme.font(seg.style));
-					g.setColor(hover ? LINK_HOVER : LINK);
+					g.setColor(hover ? TEXT : AgentStyle.ACCENT_TEXT);
 					g.drawString(seg.text, x, baseline);
 					if (hover) {
 						g.fillRect(x, baseline + 2, seg.width, 1);
@@ -758,7 +753,7 @@ final class ChatMarkdown {
 		case CODE:
 			return CODE_TEXT;
 		case CODE_BLOCK:
-			return CODE_BLOCK_TEXT;
+			return TEXT;
 		case MUTED:
 			return MUTED;
 		case BOLD:
@@ -793,24 +788,21 @@ final class ChatMarkdown {
 	private static void fillCode(Graphics2D g, Seg first, Seg last, int ox, int top, int height) {
 		int x = ox + first.x - 3;
 		int w = last.x + last.width - first.x + 6;
-		g.setColor(CODE_BG);
+		g.setColor(NeuUI.PANEL);
 		g.fillRoundRect(x, top + 1, w, height - 2, 6, 6);
 		g.setColor(CODE_BORDER);
 		g.drawRoundRect(x, top + 1, w, height - 2, 6, 6);
 	}
 
-	/** Paints a project badge: tinted pill, document glyph, name. */
+	/** Paints a project badge with an accent outline, document glyph and name. */
 	static void drawBadge(Graphics2D g, Theme theme, String label, int x, int top, int lineHeight, int width,
 			boolean hover) {
 		FontMetrics fm = g.getFontMetrics(theme.badge);
 		int h = fm.getHeight() + 2;
 		int y = top + (lineHeight - h) / 2;
-		Color accent = Neu.neuColor;
-		g.setColor(new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), hover ? 80 : 45));
-		g.fillRoundRect(x, y, width, h, 8, 8);
-		g.setColor(new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), hover ? 230 : 150));
-		g.drawRoundRect(x, y, width, h, 8, 8);
-		drawDocIcon(g, x + 6, y + (h - 10) / 2, new Color(0xFFB3C9));
+		AgentStyle.surface(g, new Rectangle(x, y, width, h), 8,
+				hover ? AgentStyle.HOVER_BORDER : AgentStyle.ACCENT_BORDER);
+		drawDocIcon(g, x + 6, y + (h - 10) / 2, AgentStyle.ACCENT_TEXT);
 		g.setFont(theme.badge);
 		g.setColor(TEXT);
 		g.drawString(ChatMarkdown.ellipsize(fm, label, width - 26), x + 6 + 8 + 5, y + (h + fm.getAscent()) / 2 - 2);

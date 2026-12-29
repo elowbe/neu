@@ -87,8 +87,7 @@ public final class AgentMedia {
 			boolean supported = mime != null && (mime.equals("image/png") || mime.equals("image/jpeg")
 					|| mime.equals("image/gif") || mime.equals("image/webp"));
 			boolean tooBig = bytes.length > MAX_MODEL_IMAGE_BYTES;
-			// GIF and WebP pass through untouched when small, so animation survives (and
-			// ImageIO cannot decode WebP anyway).
+			// Pass small GIF and WebP files through untouched so animation survives.
 			boolean passThrough = supported && !tooBig && ("image/gif".equals(mime) || "image/webp".equals(mime));
 			BufferedImage image = passThrough ? null : ImageIO.read(new java.io.ByteArrayInputStream(bytes));
 			if (image != null && (!supported || tooBig

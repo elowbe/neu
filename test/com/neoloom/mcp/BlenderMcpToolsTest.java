@@ -61,10 +61,10 @@ public final class BlenderMcpToolsTest {
 		} finally {
 			server.stop();
 		}
-		String prompt = NeuMcpAgentService.systemPrompt(false, false, "127.0.0.1:" + port);
+		String prompt = BlenderMcpTools.prompt(false, "127.0.0.1:" + port);
 		check(prompt.contains("Blender is not connected") && !prompt.contains("blender_export it"),
 				"prompt explains Blender is missing");
-		check(NeuMcpAgentService.systemPrompt(true, true, "x").contains("blender_export it as .glb"),
+		check(BlenderMcpTools.prompt(true, "x").contains("blender_export it as .glb"),
 				"prompt tells the agent to make assets in Blender");
 	}
 
@@ -109,6 +109,8 @@ public final class BlenderMcpToolsTest {
 						"res/models/tri.stl").put("objects", new JSONArray().put(quoted)), TIMEOUT);
 				check(!exported.isError() && exported.text().contains("1 parts, 1 triangles")
 						&& exported.text().contains("Res.file('res/models/tri.stl')"), "export: " + exported.text());
+				check(exported.text().contains("gpu.pipelinedReadback = true") && exported.text().contains("pbr.draw(model"),
+						"Export guidance uses the real-time canvas defaults");
 				check(Files.isRegularFile(res.resolve("models/tri.stl")), "file copied into res/models");
 				JSONObject sent = lastParams(received);
 				check(sent.getJSONArray("objects").getString(0).equals(quoted), "names reach Python intact");
@@ -126,7 +128,7 @@ public final class BlenderMcpToolsTest {
 		}
 	}
 
-	private static void serve(ServerSocket fake, List<String> received) {
+	static void serve(ServerSocket fake, List<String> received) {
 		while (!fake.isClosed()) {
 			try (Socket socket = fake.accept()) {
 				InputStream in = socket.getInputStream();

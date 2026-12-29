@@ -1,20 +1,28 @@
 package com.neoloom.mcp;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.json.JSONObject;
 
+import com.jinteractive.gui.Box;
+import com.jinteractive.gui.CanvasDisplay;
 import com.jinteractive.main.AppDirs;
 import com.jinteractive.main.ButtonType;
 import com.jinteractive.main.GraphicsPanel;
+import com.jinteractive.media.FFmpegUtil;
+import com.loom.agent.AgentMedia;
 import com.loom.graph.nodes.UiCameraNode;
 import com.neoloom.main.MagicHand;
 import com.neoloom.main.NeuGraph;
@@ -108,7 +116,7 @@ public final class UiMcpToolsTest {
 		try {
 			List<String> names = client.listTools().stream().map(McpClient.ToolInfo::name).toList();
 			check(names.containsAll(List.of("stop_graph", "ui_snapshot", "ui_screenshot", "ui_click", "ui_type", "ui_press_key",
-					"ui_scroll", "ui_drag", "ui_playtest")), "tool list " + names);
+					"ui_scroll", "ui_drag", "ui_playtest", "ui_record_video")), "tool list " + names);
 
 			CallResult none = client.callTool("ui_snapshot", new JSONObject(), timeout);
 			check(none.text().contains("keep_running"), "no UI yet: " + none.text());
@@ -144,6 +152,15 @@ public final class UiMcpToolsTest {
 			CallResult byRef = client.callTool("ui_screenshot", new JSONObject().put("target", window), timeout);
 			check(!byRef.isError() && byRef.text().equals(shot.text()), "by ref: " + byRef.text());
 
+			for (JSONObject invalid : List.of(new JSONObject().put("duration_seconds", 11),
+					new JSONObject().put("fps", 0), new JSONObject().put("target", "missing"))) {
+				check(client.callTool("ui_record_video", invalid, timeout).isError(), "accepted " + invalid);
+			}
+			cancelled.add(token);
+			CallResult cancelledClip = client.callTool("ui_record_video", new JSONObject(), timeout);
+			cancelled.remove(token);
+			check(cancelledClip.isError() && cancelledClip.text().contains("Stopped by the user"), cancelledClip.text());
+
 			CallResult typed = client.callTool("ui_type",
 					new JSONObject().put("target", input).put("text", "hello ui"), timeout);
 			System.out.println(typed.text());
@@ -174,6 +191,57 @@ public final class UiMcpToolsTest {
 			server.stop();
 		}
 
+	}
+
+	@Tag("external")
+	@Test
+	void video() throws Exception {
+		System.setProperty("java.awt.headless", "true");
+		System.setProperty("app.dir", Files.createTempDirectory("neu-video-test-").toString());
+		AppDirs.init("UiMcpToolsTest");
+		GraphicsPanel panel = createPanel();
+		NeuGraph graph = new NeuGraph();
+		graph.graph.isRunning = true;
+		AtomicInteger paints = new AtomicInteger();
+		CanvasDisplay canvas = new CanvasDisplay(panel, panel.getCamera(), new Box(0, 0, 101, 73)) {
+			@Override
+			public void draw(Graphics2D g) {
+				g.setColor(paints.getAndIncrement() == 0 ? Color.RED : Color.BLUE);
+				g.fillRect(0, 0, 101, 73);
+			}
+		};
+		graph.graph.createdDisplays.add(canvas);
+		McpServer server = new McpServer("neu", "Neu", "test", "instructions");
+		String cancelToken = server.issueToken();
+		new UiMcpTools(token -> graph, token -> token.equals(cancelToken) && paints.get() >= 2).registerAll(server);
+		server.start(0);
+		try {
+			McpClient client = new McpClient(server.endpoint(), server.issueToken());
+			JSONObject args = new JSONObject().put("duration_seconds", 1).put("fps", 4).put("target", "d0");
+			CallResult clip = client.callTool("ui_record_video", args, Duration.ofSeconds(20));
+			check(!clip.isError() && clip.images().size() == 4 && !clip.images().getFirst().equals(clip.images().getLast()),
+					clip.text());
+			String file = clip.text().lines().filter(line -> line.endsWith(".mp4")).findFirst().orElseThrow();
+			try {
+				check(Math.abs(FFmpegUtil.getVideoDuration(file) - 1) < 0.01, "clip duration");
+				BufferedImage first = FFmpegUtil.getFirstFrame(file);
+				BufferedImage last = FFmpegUtil.getFrameAtTime(file, 0.75);
+				check(first.getWidth() == 102 && first.getHeight() == 74, "crop padded to even dimensions");
+				check(new Color(first.getRGB(50, 36)).getRed() > 230
+						&& new Color(last.getRGB(50, 36)).getBlue() > 230, "expected red then blue");
+			} finally {
+				Files.deleteIfExists(Path.of(file));
+			}
+			paints.set(0);
+			McpClient cancelling = new McpClient(server.endpoint(), cancelToken);
+			CallResult stopped = cancelling.callTool("ui_record_video", args.put("annotate", true), Duration.ofSeconds(20));
+			check(stopped.isError() && stopped.text().contains("Stopped by the user"), stopped.text());
+			try (var files = Files.list(AgentMedia.directory())) {
+				check(files.findAny().isEmpty(), "partial clip left after cancellation");
+			}
+		} finally {
+			server.stop();
+		}
 	}
 
 	/** Saves the image a tool returns, for looking at by hand (run with -Dui.shots=<dir>). */

@@ -47,12 +47,14 @@ public final class Gpu {
 			}
 			""";
 
+	private final Thread owner = Thread.currentThread();
 	private final LinkedHashSet<GpuResource> resources = new LinkedHashSet<>();
 	private final Map<String, Shader> shaderCache = new HashMap<>();
 	private final Map<String, Mesh> meshCache = new HashMap<>();
 	private final Map<String, Texture> fileTextures = new HashMap<>();
 	private final Map<BufferedImage, Texture> imageTextures = new WeakHashMap<>();
 	private final RenderTarget screen;
+	private final CanvasReadback readback = new CanvasReadback();
 	private RenderTarget current;
 	private final int quadVao, quadVbo;
 	private int activeProgram;
@@ -102,7 +104,7 @@ public final class Gpu {
 	}
 
 	BufferedImage readScreen(BufferedImage reuse) {
-		return screen.read(reuse, opaque);
+		return readback.read(screen, reuse, opaque);
 	}
 
 	private int pixels(int logical) {
@@ -215,6 +217,30 @@ public final class Gpu {
 	/** false keeps shader alpha, letting the canvas background show through. */
 	public void setOpaque(boolean opaque) {
 		this.opaque = opaque;
+	}
+
+	/** Whether the canvas can display the preceding GPU frame while rendering the next. */
+	public boolean isPipelinedReadback() {
+		return readback.pipelined;
+	}
+
+	/**
+	 * Set {@code gpu.pipelinedReadback = true} in setup for real-time canvases.
+	 * This overlaps GPU work and readback with one frame of display latency.
+	 * Scripts that omit this setting retain their original frame timing.
+	 * Picking and explicit RenderTarget.toImage() calls always read the current frame.
+	 */
+	public void setPipelinedReadback(boolean pipelined) {
+		readback.pipelined = pipelined;
+	}
+
+	/**
+	 * In draw(), true when the most recent readback supplied the previous frame.
+	 * Use the corresponding camera and object transforms for screen-space labels.
+	 * The first frame, resizes and synchronous fallback use the current frame.
+	 */
+	public boolean isReadbackDelayed() {
+		return readback.delayed;
 	}
 
 	public float[] getClearColor() {
@@ -994,6 +1020,12 @@ public final class Gpu {
 
 	// ---------------------------------------------------------------- lifecycle
 
+	/** Reject off-thread deletion before changing resource state or entering LWJGL. */
+	void checkDeleteThread() {
+		if (Thread.currentThread() != owner)
+			throw new IllegalStateException("Delete GPU resources on the canvas OpenGL thread in setup, render or destroy");
+	}
+
 	private <T extends GpuResource> T track(T resource) {
 		resources.add(resource);
 		return resource;
@@ -1015,6 +1047,7 @@ public final class Gpu {
 	}
 
 	void dispose() {
+		readback.close();
 		for (GpuResource resource : new ArrayList<>(resources)) {
 			try {
 				resource.delete();

@@ -52,7 +52,7 @@ public final class BlenderBridge {
 		this(null, -1);
 	}
 
-	/** A fixed address, for tests. */
+	/** An address captured for a single run or connection test. */
 	BlenderBridge(String host, int port) {
 		this.fixedHost = host;
 		this.fixedPort = port;
@@ -71,7 +71,8 @@ public final class BlenderBridge {
 		String configured = Env.get("BLENDER_MCP_PORT");
 		if (configured != null && !configured.isBlank()) {
 			try {
-				return Integer.parseInt(configured.trim());
+				int port = Integer.parseInt(configured.trim());
+				if (port > 0 && port <= 65535) return port;
 			} catch (NumberFormatException ignored) {
 				// Fall back to the add-on's default.
 			}

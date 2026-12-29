@@ -18,6 +18,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
@@ -148,6 +149,7 @@ public class AppWindowDisplay extends Column {
 	// Mode
 	private volatile WindowMode mode = WindowMode.WINDOWED;
 	private final AtomicReference<WindowMode> pendingMode = new AtomicReference<>();
+	private final AtomicBoolean closeRequested = new AtomicBoolean();
 	private volatile boolean pendingMinimizeToggle;
 	private WindowMode modeBeforeFullscreen = WindowMode.WINDOWED;
 	private WindowMode fullscreenKind = WindowMode.BORDERLESS;
@@ -206,7 +208,9 @@ public class AppWindowDisplay extends Column {
 
 	private AppWindowDisplay(GraphicsPanel panel, Camera camera, String title, Number requestedX,
 			Number requestedY, boolean chromeVisible, Window frameHost) {
-		super(panel, camera);
+		// The render loop can draw a registered window immediately, even while
+		// the graph worker is still inside its superclass constructor.
+		super(panel, camera, false);
 		this.windowTitle = title == null ? "" : title;
 		this.requestedX = requestedX;
 		this.requestedY = requestedY;
@@ -224,6 +228,7 @@ public class AppWindowDisplay extends Column {
 		headerSpacer = this.chromeVisible
 				? SpaceDisplay.create(this, DEFAULT_WIDTH, HEADER_HEIGHT - (int) (spacing / 2))
 				: null;
+		panel.addDisplay(this);
 		if (headerSpacer != null) {
 			add(headerSpacer);
 		}
@@ -359,6 +364,29 @@ public class AppWindowDisplay extends Column {
 	/** True when the OS window is this window (built apps). */
 	public boolean isFrameHosted() {
 		return frameHost != null;
+	}
+
+	/** Close like the title bar, even when requested from a canvas render thread. */
+	public void requestClose() {
+		if (!closeRequested.compareAndSet(false, true)) {
+			return;
+		}
+		SwingUtilities.invokeLater(() -> {
+			if (isDestroyed()) {
+				return;
+			}
+			if (isFrameHosted()) {
+				graphicsPanel.onWindowClose();
+			} else {
+				destroy();
+			}
+		});
+	}
+
+	@Override
+	protected boolean hasDisplayFocus() {
+		// A built app owns the whole frame, even before a control takes keyboard focus.
+		return !minimized && (isFrameHosted() || of(getFocused()) == this);
 	}
 
 	// ------------------------------------------------------------------

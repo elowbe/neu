@@ -720,16 +720,7 @@ public class CliChatUtil {
 
 	private static CliResult run(List<String> command, String stdin, Consumer<String> onDelta, LineParser parser,
 			File processDirectory, Map<String, String> extraEnv) throws Exception {
-		ProcessBuilder builder = cliProcessBuilder(command);
-		builder.directory(processDirectory);
-		// Force the CLI onto its logged-in session instead of an inherited key.
-		Map<String, String> environment = builder.environment();
-		environment.remove("ANTHROPIC_API_KEY");
-		environment.remove("ANTHROPIC_AUTH_TOKEN");
-		environment.remove("CLAUDE_API_KEY");
-		environment.remove("OPENAI_API_KEY");
-		environment.putAll(extraEnv);
-
+		ProcessBuilder builder = loggedInCli(command, extraEnv).directory(processDirectory);
 		Process process = builder.start();
 
 		// System prompts routinely run past the pipe buffer, so the write has to happen
@@ -862,7 +853,7 @@ public class CliChatUtil {
 	 * searched explicitly.
 	 */
 	public static String resolveExecutable(String name, String envOverrideKey) throws IOException {
-		String override = Env.get(envOverrideKey);
+		String override = envOverrideKey == null ? null : Env.get(envOverrideKey);
 		if (override != null && !override.isBlank() && new File(override).isFile()) {
 			return override;
 		}
@@ -893,6 +884,7 @@ public class CliChatUtil {
 			return resolved;
 		}
 
+		if (envOverrideKey == null) throw new IOException("Executable not found. Try its full path.");
 		throw new IOException("Could not find the '" + name + "' CLI. Install it and make sure it is logged in, "
 				+ "or set " + envOverrideKey + " to its full path.");
 	}
@@ -928,6 +920,19 @@ public class CliChatUtil {
 			}
 		}
 		return selected;
+	}
+
+	/** Use the installed CLI's own login and executable search path for chat and account queries. */
+	public static ProcessBuilder loggedInCli(List<String> command, Map<String, String> extraEnv) {
+		ProcessBuilder builder = cliProcessBuilder(command);
+		// Force the CLI onto its logged-in session instead of an inherited key.
+		Map<String, String> environment = builder.environment();
+		environment.remove("ANTHROPIC_API_KEY");
+		environment.remove("ANTHROPIC_AUTH_TOKEN");
+		environment.remove("CLAUDE_API_KEY");
+		environment.remove("OPENAI_API_KEY");
+		environment.putAll(extraEnv);
+		return builder;
 	}
 
 	private static ProcessBuilder cliProcessBuilder(List<String> command) {

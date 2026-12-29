@@ -228,8 +228,13 @@ public class Graph {
 								node.setInputs();
 							}
 						} else {
-							if (node instanceof HttpServerNode == false && node.isEnabled()
-									&& node.findChangedInputs().size() > 0) {
+							Attribute enabled = node.getAttribute("enabled");
+							if (enabled.getConnected() != null && Boolean.FALSE.equals(enabled.getValue())) {
+								// Remember the falling edge so the next true pulse runs again.
+								// Keep the completed branch's outputs until it actually runs.
+								enabled.setLastValue(false);
+							} else if (!(node instanceof HttpServerNode) && node.isEnabled()
+									&& !node.findChangedInputs().isEmpty()) {
 								node.calculating = false;
 								node.complete = false;
 							}

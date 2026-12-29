@@ -18,6 +18,7 @@ import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.geom.RoundRectangle2D;
+import java.awt.image.BufferedImage;
 import java.util.ArrayDeque;
 
 /**
@@ -269,6 +270,14 @@ public abstract class JGraphics2D extends Graphics2D {
 	 * path it cannot observe (e.g. native code writing into the raster).
 	 */
 	public void invalidateImage(Image img) {
+	}
+
+	/**
+	 * Draw a newly produced video or game frame. Its pixels must stay stable
+	 * through submission of this frame. The next draw may reuse the storage.
+	 */
+	public void drawFrame(BufferedImage frame, int x, int y, int width, int height) {
+		drawImage(frame, x, y, width, height, null);
 	}
 
 	// ------------------------------------------------------------------

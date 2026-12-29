@@ -13,6 +13,7 @@ import org.json.JSONObject;
 
 import com.jinteractive.gui.neo.chat.ChatMedia;
 import com.loom.CliChatUtil;
+import com.loom.agent.stats.CliUsage;
 
 /**
  * OpenAI models through the locally installed Codex CLI and its ChatGPT/OpenAI login.
@@ -91,7 +92,8 @@ public final class CodexAgentProvider implements AgentProvider {
 					+ AgentTranscript.userText(request.userMessage());
 			Parser parser = new Parser(events);
 			CliProcess.Result result = process.run(command, token == null ? Map.of() : Map.of(TOKEN_ENV, token), stdin,
-					workDir, parser::accept, () -> cancelled || events.isCancelled());
+					workDir, CliUsage.codex(request.model(), parser::accept),
+					() -> cancelled || events.isCancelled());
 			String finalText = Files.isRegularFile(lastMessage)
 					? Files.readString(lastMessage, StandardCharsets.UTF_8).trim()
 					: "";

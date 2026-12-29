@@ -126,6 +126,11 @@ public final class ResourceMcpToolsTest {
 			CallResult wide = client.callTool("view_image", new JSONObject().put("path", "wide.png"), timeout);
 			check(wide.text().contains("shown at " + ResourceMcpTools.MAX_IMAGE_SIDE + "x392"),
 					"large images are scaled: " + wide.text());
+			Files.write(dir.resolve("wide.webp"), Base64.getDecoder().decode(
+					"UklGRiYAAABXRUJQVlA4TBoAAAAv/8cPEAcQ/Y/+BQAU6f9/iuh/6n//+99/AA=="));
+			CallResult webp = client.callTool("view_image", new JSONObject().put("path", "wide.webp"), timeout);
+			check(!webp.isError() && webp.images().size() == 1 && webp.text().contains("2048x64")
+					&& webp.text().contains("shown at 1568x49"), "WebP scaled for the agent: " + webp.text());
 			CallResult notImage = client.callTool("view_image", new JSONObject().put("path", "notes.txt"), timeout);
 			check(notImage.isError(), "view_image refuses non-images");
 

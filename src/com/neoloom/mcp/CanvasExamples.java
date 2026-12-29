@@ -55,13 +55,16 @@ final class CanvasExamples {
 		return result;
 	}
 
+	static final String GPU_PIPELINE = "For every real-time native UiCanvas, set gpu.pipelinedReadback = true "
+			+ "in setup(Gpu gpu) and keep it enabled when adapting examples. Let UiCanvas present each GPU frame.";
+
 	private static final String SOURCE_NODE = """
 			source = create ReadFile
 			set @source "filePath" "res/canvas/scene.groovy"
 			connect @source "output" @canvas "script"
 			""";
 
-	static final String PROJECT_CANVAS = """
+	static final String PROJECT_CANVAS = GPU_PIPELINE + "\n" + """
 			Project UiCanvas: keep the entry script small. Load each model, level, shader and behavior from \
 			its own res/ file. Write dependencies first, then the entry. Alternatively write_resource with \
 			canvas_example creates the entry and a sibling folder of editable files in one call. Use \
@@ -92,6 +95,10 @@ final class CanvasExamples {
 		String intro = """
 				UiCanvas driving reference. Adapt these parts to the brief. This is a handling and mesh study. \
 				Finish the course, environment, rules, feedback and art direction for the requested game.
+				Use input.axis for simultaneous keyboard, gamepad, steering wheel and pedal bindings. \
+				Inspect InputDevices for separate pedals or reversed axes, then tune [rest,full] in the bindings.
+				In this example, F toggles centering and T toggles Logitech TRUEFORCE on slot 1. \
+				Keep feedback opt-in and check the driver's capabilities. Simulated playtests cannot verify motor output.
 				""";
 		if (project) {
 			return intro + "Use canvas_example=\"driving\" in write_resource.\n" + PROJECT_CANVAS
