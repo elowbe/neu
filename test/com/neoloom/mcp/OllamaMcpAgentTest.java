@@ -25,6 +25,7 @@ import com.loom.agent.stats.AgentStats;
 import com.loom.localmodels.LocalModelManager;
 import com.neoloom.main.AgentGuidance;
 import com.neoloom.main.NeuFiles;
+import com.neoloom.main.OllamaAgentOption;
 import com.neoloom.mcp.OllamaClient.ModelInfo;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -196,6 +197,7 @@ public final class OllamaMcpAgentTest {
 			transientErrorRetries(mcp, ollama);
 			emptyRepliesAreNudged(mcp, ollama);
 			cutOffRepliesAreSplitUp(mcp, ollama);
+			configurableOptions(mcp, ollama);
 			configurableStepLimit(mcp, ollama);
 			missingModelExplains(mcp, ollama);
 			unreachableServerExplains(mcp);
@@ -247,8 +249,12 @@ public final class OllamaMcpAgentTest {
 		check("high".equals(second.optString("think")), "think level passed");
 		check(second.getJSONObject("options").getInt("num_ctx") == LocalModelManager.get().profile().contextTokens(),
 				"num_ctx follows this computer's profile");
+		JSONObject options = second.getJSONObject("options");
+		check(options.getDouble("temperature") == 0.2 && options.getInt("top_k") == 40
+				&& options.getDouble("top_p") == 0.9 && options.getDouble("repeat_penalty") == 1.05,
+				"agent sampling defaults: " + options);
 		ModelInfo unlimited = new ModelInfo("m", java.util.Set.of(), 0);
-		check(OllamaMcpAgent.numCtx(unlimited, "http://gpu-box.invalid:11434") == OllamaMcpAgent.DEFAULT_NUM_CTX,
+		check(OllamaMcpAgent.numCtx(unlimited, "http://gpu-box.invalid:11434", 0) == OllamaMcpAgent.DEFAULT_NUM_CTX,
 				"another computer's memory isn't this profile's business");
 		JSONArray messages = second.getJSONArray("messages");
 		JSONObject toolMessage = messages.getJSONObject(messages.length() - 1);
@@ -390,13 +396,45 @@ public final class OllamaMcpAgentTest {
 		check(answer.equals("Done in pieces."), "recovered after cut-off: " + answer);
 		JSONObject first = ollama.chatRequests.get(0);
 		check(first.getJSONObject("options").getInt("num_predict") == OllamaMcpAgent
-				.numPredict(first.getJSONObject("options").getInt("num_ctx")), "output capped");
+				.numPredict(first.getJSONObject("options").getInt("num_ctx"), 0), "output capped");
 		JSONArray messages = ollama.chatRequests.get(1).getJSONArray("messages");
 		JSONObject stub = messages.getJSONObject(messages.length() - 2);
 		check(stub.getString("content").length() < 400, "truncated attempt kept as a stub: " + stub);
 		check(messages.getJSONObject(messages.length() - 1).getString("content").contains("append"),
 				"told to write in pieces");
 		check(listener.calls.isEmpty(), "partial call not run: " + listener.calls);
+	}
+
+	static void configurableOptions(McpServer mcp, FakeOllama ollama) throws Exception {
+		Path settings = NeuFiles.settings().toPath();
+		JSONObject options = new JSONObject().put("num_ctx", 131072).put("num_predict", 1536)
+				.put("temperature", 0).put("top_p", 0.75).put("top_k", 12).put("repeat_penalty", 1.1);
+		JSONObject saved = new JSONObject().put(AgentGuidance.STEP_LIMIT, 1)
+				.put(OllamaAgentOption.SETTINGS_KEY, options);
+		Files.writeString(settings, saved.toString());
+		reset(ollama);
+		ollama.replies.add(Reply.error(500, "out of memory"));
+		ollama.replies.add(Reply.stream(toolCallChunk("get_graph", new JSONObject()), done("")));
+		ollama.replies.add(Reply.stream(done("Summary.")));
+		check(run(mcp, ollama, null, new RecordingListener(), new AtomicBoolean()).equals("Summary."),
+				"memory retry and step limit summary");
+		check(ollama.chatRequests.size() == 3, "expected retry and summary");
+		for (int i = 0; i < 3; i++) {
+			// The model caps the first request, then the memory retry halves the window.
+			JSONObject expected = new JSONObject(options.toString()).put("num_ctx", i == 0 ? 65536 : 32768);
+			JSONObject actual = ollama.chatRequests.get(i).getJSONObject("options");
+			check(expected.similar(actual), "options for request " + i + ": " + actual);
+		}
+
+		reset(ollama);
+		options.put("num_ctx", 8192).put("num_predict", 16000).put("top_k", 1.5).put("temperature", "NaN");
+		Files.writeString(settings, saved.toString());
+		run(mcp, ollama, null, new RecordingListener(), new AtomicBoolean());
+		JSONObject next = ollama.chatRequests.getFirst().getJSONObject("options");
+		check(next.getInt("num_ctx") == 8192 && next.getInt("num_predict") == 8192, "reply fits new context");
+		check(next.getInt("top_k") == 40 && next.getDouble("temperature") == 0.2 && next.getDouble("top_p") == 0.75,
+				"only malformed settings fall back: " + next);
+		Files.delete(settings);
 	}
 
 	static void configurableStepLimit(McpServer mcp, FakeOllama ollama) throws Exception {

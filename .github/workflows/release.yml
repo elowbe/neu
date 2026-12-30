@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: Stable (major release from pom.xml) or nightly preview
+        description: Choose stable on main or nightly on dev
         type: choice
         required: true
         default: stable
@@ -16,28 +16,42 @@ permissions:
   contents: read
 
 concurrency:
-  group: neu-release
+  group: neu-release-${{ inputs.channel || 'nightly' }}
   cancel-in-progress: false
 
 jobs:
   verify:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CHANNEL: ${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
     outputs:
+      commit: ${{ steps.source.outputs.commit }}
       channel: ${{ steps.plan.outputs.channel }}
       version: ${{ steps.plan.outputs.version }}
       build: ${{ steps.plan.outputs.build }}
       tag: ${{ steps.plan.outputs.tag }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check the selected release branch
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          case "$CHANNEL:$GITHUB_REF" in
+            stable:refs/heads/main|nightly:refs/heads/dev) ;;
+            *)
+              echo "::error::Run stable from main or nightly from dev."
+              exit 1
+              ;;
+          esac
+      - id: source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # Scheduled workflows start on main. Manual runs already have the selected branch's SHA.
+          ref: ${{ github.event_name == 'schedule' && 'refs/heads/dev' || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - id: plan
         name: Choose the tag and check the version
-        env:
-          CHANNEL: ${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
         run: python3 scripts/release.py plan "$CHANNEL" | tee -a "$GITHUB_OUTPUT"
         shell: bash
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
@@ -49,7 +63,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: mvn -B -ntp clean verify
+      - name: Verify the release
+        env:
+          # The headless runner has no Vulkan window surface.
+          JINTERACTIVE_RENDERER: java2d
+        run: mvn -B -ntp clean verify
+      - name: Save failed test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verification-reports
+          path: |
+            target/surefire-reports/
+            target/failsafe-reports/
+            hs_err_pid*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   package:
     needs: verify
@@ -59,13 +88,14 @@ jobs:
         include:
           - { runner: ubuntu-24.04, target: linux-x64 }
           - { runner: windows-2025, target: windows-x64 }
-          - { runner: macos-15, target: macos-arm64 }
+          - { runner: macos-26, target: macos-arm64 }
           - { runner: macos-15-intel, target: macos-x64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
@@ -111,6 +141,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
           CHANNEL: ${{ needs.verify.outputs.channel }}
           TAG: ${{ needs.verify.outputs.tag }}
           VERSION: ${{ needs.verify.outputs.version }}
@@ -124,9 +155,9 @@ jobs:
           done
           sha256sum "${files[@]}" > SHA256SUMS.txt
           if [[ "$CHANNEL" == nightly ]]; then
-            args=(--prerelease --latest=false --title "Neu nightly $BUILD" --notes "Preview of Neu $VERSION at $GITHUB_SHA.")
+            args=(--prerelease --latest=false --title "Neu nightly $BUILD" --notes "Preview of Neu $VERSION at $COMMIT.")
           else
             args=(--latest --title "Neu $VERSION" --generate-notes)
           fi
           gh release create "$TAG" "${files[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" "${args[@]}"
+            --target "$COMMIT" "${args[@]}"

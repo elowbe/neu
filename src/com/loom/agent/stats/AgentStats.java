@@ -87,12 +87,22 @@ public final class AgentStats {
 
 	/** Input includes all reads and writes. Output includes any reasoning tokens. */
 	public static void tokens(String model, long input, long cached, long written, long longWrites, long generated) {
+		recordTokens(model, input, cached, written, longWrites, generated, null);
+	}
+
+	/** Some routers report the actual request cost, including their choice of upstream model. */
+	public static void reportedTokens(String model, long input, long cached, long generated, double dollars) {
+		recordTokens(model, input, cached, 0, 0, generated, Double.isFinite(dollars) && dollars >= 0 ? dollars : null);
+	}
+
+	private static void recordTokens(String model, long input, long cached, long written, long longWrites,
+			long generated, Double cost) {
 		if (input < 0 || generated < 0 || (input == 0 && generated == 0)) return;
 		cached = Math.clamp(cached, 0L, input);
 		written = Math.clamp(written, 0L, input - cached);
 		longWrites = Math.clamp(longWrites, 0L, written);
 		var rates = ModelRates.forModel(model);
-		Double cost = rates == null ? null : rates.dollars(input, cached, written, longWrites, generated);
+		if (cost == null && rates != null) cost = rates.dollars(input, cached, written, longWrites, generated);
 		write("""
 				INSERT INTO models VALUES(?,?,?,?,?,?,?) ON CONFLICT(day,model) DO UPDATE SET
 				input=input+excluded.input, cached=cached+excluded.cached, written=written+excluded.written,

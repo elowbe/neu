@@ -3,6 +3,7 @@ package com.neoloom.mcp;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -46,7 +47,7 @@ public final class AgentTodos {
 		return snapshot;
 	}
 
-	static McpServer.Tool tool(Function<String, AgentTodos> lookup) {
+	static McpServer.Tool tool(Function<String, AgentTodos> lookup, Predicate<String> canDelegate) {
 		JSONObject items = NeuMcpTools.prop("array", "Short actions in order. Omit to keep the current list.")
 				.put("minItems", 1).put("maxItems", MAX_ITEMS)
 				.put("items", new JSONObject().put("type", "string").put("minLength", 1).put("maxLength", MAX_LABEL));
@@ -58,12 +59,17 @@ public final class AgentTodos {
 				NeuMcpTools.schema(new JSONObject().put("items", items).put("completed", completed), "completed"),
 				null, (args, context) -> {
 					AgentTodos todos = lookup.apply(context.token());
-					return todos == null ? ToolResult.error("This run ended.") : todos.update(args);
+					if (todos == null) return ToolResult.error("This run ended.");
+					return todos.update(args, canDelegate.test(context.token()));
 				}, context -> lookup.apply(context.token()) != null);
 	}
 
 	/** Validate a complete update before publishing it to the chat. */
-	public synchronized ToolResult update(JSONObject args) {
+	public ToolResult update(JSONObject args) {
+		return update(args, false);
+	}
+
+	private synchronized ToolResult update(JSONObject args, boolean canDelegate) {
 		List<String> items;
 		if (!args.isNull("items")) {
 			JSONArray labels = args.optJSONArray("items");
@@ -86,8 +92,11 @@ public final class AgentTodos {
 		if (count < 0 || count > items.size() || count != Math.rint(count)) {
 			return ToolResult.error("completed must be a whole number from 0 to " + items.size() + ".");
 		}
+		boolean advanced = snapshot != null && count > snapshot.completed();
 		snapshot = new Snapshot(items, (int) count);
 		return ToolResult.ok(snapshot.completed() + "/" + items.size() + " complete."
-				+ (snapshot.done() ? "" : " Current: " + items.get(snapshot.completed())));
+				+ (snapshot.done() ? "" : " Current: " + items.get(snapshot.completed()))
+				+ (advanced && !snapshot.done() && canDelegate
+						? " Use spawn_subagent if an independent task or review can now run in parallel." : ""));
 	}
 }

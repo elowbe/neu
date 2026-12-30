@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Locale;
 
 import com.loom.CliChatUtil;
+import com.loom.openrouter.OpenRouterClient;
 
 /** The model backends the agent chat can talk to. */
 public enum AgentProviderType {
@@ -12,7 +13,8 @@ public enum AgentProviderType {
 	/** The Claude Code CLI, logged in per CLAUDE_CONFIG_DIR profile; tools over MCP. */
 	CLAUDE("Claude", "claude"),
 	/** The Codex CLI with its ChatGPT/OpenAI login; tools over MCP. */
-	OPENAI("OpenAI", "openai");
+	OPENAI("OpenAI", "openai"),
+	OPENROUTER("OpenRouter", "openrouter");
 
 	public final String label;
 	public final String id;
@@ -28,6 +30,7 @@ public enum AgentProviderType {
 			return fallback;
 		}
 		String v = value.trim().toLowerCase(Locale.ROOT);
+		if (v.startsWith("openrouter") || v.equals("open router")) return OPENROUTER;
 		if (v.contains("claude") || v.contains("anthropic")) {
 			return CLAUDE;
 		}
@@ -45,6 +48,7 @@ public enum AgentProviderType {
 		return switch (this) {
 		case CLAUDE -> "sonnet";
 		case OPENAI -> CliChatUtil.normalizeCodexModel(null);
+		case OPENROUTER -> OpenRouterClient.DEFAULT_MODEL;
 		case OLLAMA -> "";
 		};
 	}
@@ -54,6 +58,7 @@ public enum AgentProviderType {
 		return switch (this) {
 		case CLAUDE -> List.of("fable", "opus", "sonnet", "haiku");
 		case OPENAI -> List.of("gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna");
+		case OPENROUTER -> List.of(defaultModel(), "openrouter/free");
 		case OLLAMA -> List.of();
 		};
 	}
@@ -64,6 +69,7 @@ public enum AgentProviderType {
 	 */
 	public List<String> effortLevels() {
 		return switch (this) {
+		case OPENROUTER -> List.of("off", "minimal", "low", "medium", "high", "xhigh");
 		case OLLAMA -> List.of("off", "low", "medium", "high");
 		case CLAUDE -> List.of("low", "medium", "high", "xhigh", "max");
 		case OPENAI -> List.of("minimal", "low", "medium", "high", "xhigh");
@@ -76,7 +82,7 @@ public enum AgentProviderType {
 			return null;
 		}
 		String v = effort.trim().toLowerCase(Locale.ROOT);
-		if (this == OLLAMA && (v.equals("none") || v.equals("false") || v.equals("disabled"))) {
+		if ((this == OLLAMA || this == OPENROUTER) && (v.equals("none") || v.equals("false") || v.equals("disabled"))) {
 			v = "off";
 		}
 		return effortLevels().contains(v) ? v : null;
@@ -84,6 +90,7 @@ public enum AgentProviderType {
 
 	public AgentProvider create() {
 		return switch (this) {
+		case OPENROUTER -> new OpenRouterAgentProvider();
 		case OLLAMA -> new OllamaAgentProvider();
 		case CLAUDE -> new ClaudeCodeAgentProvider();
 		case OPENAI -> new CodexAgentProvider();

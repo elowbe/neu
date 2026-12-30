@@ -6,7 +6,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
-/** One backend (Claude Code, Codex, Ollama, local LFM3) that drives Neu through its MCP server. */
+/** One backend (Claude Code, Codex, OpenRouter, Ollama, local LFM3) that drives Neu through its MCP server. */
 public interface McpAgent {
 
 	/** Receives progress while a run is in flight. Called from worker threads. */

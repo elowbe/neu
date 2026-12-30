@@ -22,6 +22,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import com.jinteractive.main.Env;
+import com.loom.agent.OpenRouterAgentProvider;
 import com.neoloom.main.AgentGuidance;
 import com.neoloom.main.MagicHand;
 import com.neoloom.main.NeuGraph;
@@ -80,7 +81,10 @@ public final class NeuMcpAgentService {
 	public synchronized String ensureStarted() throws IOException {
 		if (server == null) {
 			McpServer created = new McpServer("neu", "Neu", SERVER_VERSION, SERVER_INSTRUCTIONS);
-			created.addTool(AgentTodos.tool(todosByToken::get));
+			created.addTool(AgentTodos.tool(todosByToken::get, token -> {
+				Subagents team = subagents.get(token);
+				return team != null && team.hasCapacity();
+			}));
 			registerDelegation(created);
 			toolOutputs = new ToolOutputs(sessionsByToken::get, this::graphFolder);
 			graphs = new NeuMcpTools.GraphHost() {
@@ -232,7 +236,24 @@ public final class NeuMcpAgentService {
 	}
 
 	/** User selection captured when the message is sent, independent of the parent picker. */
-	public record SubagentModel(String model, String reasoningEffort) {}
+	public record SubagentModel(String model, String reasoningEffort) {
+		private String instructions() {
+			return """
+
+					Use Neu's spawn_subagent when the user requests delegation and proactively for useful independent \
+					work on every turn, including follow-ups. Reassess after discoveries, edits and test failures. \
+					For example, delegate an independent investigation or review while you continue other work. \
+					Keep simple or tightly coupled work local. Respect requests to work alone and avoid overlapping edits.
+					Up to four subagents can run at once. Start more as earlier jobs finish. IDs are valid only for \
+					this turn. Collect every answer with wait_subagent before replying. Unfinished jobs stop when you finish.
+					Subagents use %s and do not see the chat. Include all needed context. Give each child only the \
+					access it needs. Call list_subagent_tools for exact names. Use allow_servers or deny_servers \
+					(neu includes graph, file, web and custom tools, comfyui and blender are separate), and allow_tools \
+					or deny_tools for individual names. All restrictions apply together. Omit filters for full enabled \
+					access. For a graph inspection use allow_tools=["get_graph"]. For text only use allow_tools=[].
+					""".formatted(model);
+		}
+	}
 
 	private record Child(McpAgent agent, FutureTask<String> worker, CompletableFuture<String> answer) {}
 
@@ -279,6 +300,10 @@ public final class NeuMcpAgentService {
 					+ userInstructions;
 		}
 
+		boolean hasCapacity() {
+			return jobs.values().stream().filter(job -> !job.answer().isDone()).count() < 4;
+		}
+
 		ToolResult spawn(JSONObject args, SubagentAccess catalog) {
 			String task = args.getString("task");
 			if (task.isBlank()) return ToolResult.error("Provide a self-contained task.");
@@ -288,7 +313,7 @@ public final class NeuMcpAgentService {
 			synchronized (NeuMcpAgentService.this) {
 				Session session = sessionsByToken.get(parent);
 				if (session == null) return ToolResult.error("This run ended.");
-				if (jobs.values().stream().filter(job -> !job.answer().isDone()).count() >= 4)
+				if (!hasCapacity())
 					return ToolResult.error("Four subagents are running. Wait for one before starting another.");
 				McpAgent agent = agentFor(choice.model());
 				int id = jobs.size() + 1;
@@ -380,7 +405,8 @@ public final class NeuMcpAgentService {
 		server.addTool(new McpServer.Tool("spawn_subagent", "Start subagent",
 				"Start an independent task in this tab with the user's chosen subagent model. "
 						+ "Set access at launch using list_subagent_tools names. Omitted lists inherit enabled tools. "
-						+ "Both allowlists must match and denies win. Returns an id immediately. Up to four can run.",
+						+ "Both allowlists must match and denies win. Returns an id for this turn immediately. "
+						+ "Start tasks at any stage, up to four concurrently.",
 				SubagentAccess.schema(),
 				null, (args, context) -> {
 					Subagents team = subagents.get(context.token());
@@ -485,6 +511,7 @@ public final class NeuMcpAgentService {
 					new SubagentModel(model, reasoningEffort));
 		}
 
+		/** Pass null for choice to disable delegation for this message. */
 		public String run(String model, String reasoningEffort, String claudeConfigDir, JSONArray chatlog,
 				String message, List<Path> images, McpAgent.Listener listener, SubagentModel choice) throws Exception {
 			return run(agentFor(model), model, reasoningEffort, claudeConfigDir, chatlog, message, images, listener, choice);
@@ -541,22 +568,16 @@ public final class NeuMcpAgentService {
 					synchronized (NeuMcpAgentService.this) {
 						if (ended(token)) throw new McpAgent.StoppedException();
 						running.setRunTools(token, tools);
-						subagents.put(token, new Subagents(token, choice, boundConfigDir, servers, customTools, listener));
+						if (choice != null) {
+							subagents.put(token, new Subagents(token, choice, boundConfigDir, servers, customTools, listener));
+						}
 					}
 					if (graph != null) graph.activeReviewer = ModelCodeReviewer.forModel(model, boundConfigDir);
 					McpAgent.Request request = new McpAgent.Request(model, reasoningEffort,
 							instructions + (todos == null ? "" : AgentTodos.INSTRUCTIONS)
-									+ "\n\nUse Neu's spawn_subagent for requested delegation or independent subtasks. "
-									+ "Subagents use " + choice.model() + " and do not see the chat. Include all needed context. "
-									+ "Give each child only the access it needs. Call list_subagent_tools for exact names. "
-									+ "Use allow_servers or deny_servers (neu includes graph, file, web and custom tools, "
-									+ "comfyui and blender are separate), and allow_tools or deny_tools for individual names. "
-									+ "All restrictions apply together. Omit filters for full enabled access. "
-									+ "For a graph inspection use allow_tools=[\"get_graph\"]. For text only use allow_tools=[]. "
-									+ "Avoid overlapping edits. "
-									+ "Collect every answer with wait_subagent before replying. Unfinished jobs stop when you finish."
+									+ (choice == null ? "" : choice.instructions())
 									+ userGuidance,
-							ProjectAgentContext.describe(graph) + buildPrompt(chatlog, message, images, fullVideo),
+							ProjectAgentContext.describe(graph) + buildPrompt(chatlog, message, images, fullVideo, choice != null),
 							endpoint, token, () -> stopRequested, boundConfigDir,
 							// Backends that take pictures directly get only the images; every file is in the prompt.
 							images.stream().filter(file -> ResourceMcpTools.imageType(file) != null).toList(),
@@ -584,10 +605,11 @@ public final class NeuMcpAgentService {
 		return switch (provider) {
 		case "anthropic" -> new CliMcpAgent(CliMcpAgent.Cli.CLAUDE);
 		case "openai" -> new CliMcpAgent(CliMcpAgent.Cli.CODEX);
+		case "openrouter" -> new OpenRouterMcpAgent(new OpenRouterAgentProvider());
 		case "ollama" -> new OllamaMcpAgent(ollamaUrl);
 		case LocalMcpAgent.PROVIDER -> new LocalMcpAgent();
 		default -> throw new IllegalArgumentException("The agent can’t use '" + model
-				+ "'. Choose an OpenAI, Anthropic, Ollama or local model.");
+				+ "'. Choose an OpenAI, Anthropic, OpenRouter, Ollama or local model.");
 		};
 	}
 
@@ -616,6 +638,11 @@ public final class NeuMcpAgentService {
 	}
 
 	static String buildPrompt(JSONArray chatlog, String message, List<Path> images, boolean fullVideo) {
+		return buildPrompt(chatlog, message, images, fullVideo, false);
+	}
+
+	private static String buildPrompt(JSONArray chatlog, String message, List<Path> images, boolean fullVideo,
+			boolean delegation) {
 		StringBuilder prompt = new StringBuilder();
 		if (chatlog != null && chatlog.length() > 0) {
 			prompt.append("=== Conversation so far ===\n");
@@ -634,6 +661,10 @@ public final class NeuMcpAgentService {
 				prompt.append('\n');
 			}
 			prompt.append("=== End of conversation ===\n\n");
+			if (delegation) {
+				prompt.append("Neu can start new subagents on this follow-up. Use spawn_subagent for useful "
+						+ "independent work as it arises. Earlier job IDs have expired.\n\n");
+			}
 		}
 		prompt.append("User request:\n").append(message == null ? "" : message);
 		if (images != null && !images.isEmpty()) {
@@ -959,7 +990,7 @@ public final class NeuMcpAgentService {
 
 			AI chat apps with UiAgentChat: when the user wants a chat with an AI (a chatbot, an assistant, an \
 			agent that uses the graph), use one UiAgentChat node. It is the whole chat app: sessions and tabs, \
-			history, attachments, streaming, provider (ollama, claude, openai), model and thinking-effort pickers \
+			history, attachments, streaming, provider (ollama, claude, openai, openrouter), model and thinking-effort pickers \
 			and the tool-calling loop. Do not assemble a chat from UiChatlog (deprecated), chat completion nodes \
 			and loops. Attach it like any UI component (a container's ui into its parent); width and height 0 \
 			fill the container. Inputs: systemPrompt; provider and model as the starting choice (blank model = \
@@ -985,7 +1016,7 @@ public final class NeuMcpAgentService {
 			ref from ui_snapshot) with submit=true. Replies take a while, and ui_snapshot cuts the chat short, so \
 			wait and read the chat node's chatlog output with get_terminal_value: it shows each tool call, its \
 			arguments and what the graph answered. A tool call only happens when a model is reachable (Ollama \
-			running or a Claude or Codex login); if none is, say so instead of guessing.
+			running, an OpenRouter key or a Claude or Codex login); if none is, say so instead of guessing.
 
 			The user can attach snips (screenshots) of the Neu window to a message; the request then lists their \
 			paths. Look at each with view_image: it shows exactly what the user sees, such as a node's error, a \

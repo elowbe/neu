@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 import org.json.JSONArray;
@@ -29,8 +30,11 @@ class SubagentsTest {
 	private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
 	private static final class Parent extends OllamaMcpAgentTest.RecordingListener {
+		final AgentTodos todos = new AgentTodos();
 		final ConcurrentHashMap<Integer, Log> logs = new ConcurrentHashMap<>();
 		final ConcurrentHashMap<Integer, Map<String, List<String>>> grants = new ConcurrentHashMap<>();
+
+		@Override public AgentTodos todos() { return todos; }
 
 		@Override public Log onSubagent(int id, String model, String task, Map<String, List<String>> access, Runnable stop) {
 			Log log = new Log(model, task, stop);
@@ -120,6 +124,61 @@ class SubagentsTest {
 			assertTrue(log.text.toString().contains("Checked outputs."));
 			assertEquals("Checked outputs.", log.answer);
 			assertNull(log.failure);
+		} finally {
+			service.shutdown();
+			ollama.stop();
+		}
+	}
+
+	@Test void followUpsCanDelegateAgainAndOffRemovesToolsAndReminders() throws Exception {
+		var ollama = new FakeOllama();
+		var service = new NeuMcpAgentService(null, ollama::url);
+		var session = service.newSession(null);
+		var history = new JSONArray();
+		var choice = new SubagentModel("ollama:helper", null);
+		var delegation = List.of("list_subagent_tools", "spawn_subagent", "wait_subagent");
+		try {
+			for (boolean enabled : List.of(true, true, false, true)) {
+				var listener = new Parent();
+				session.run((request, events) -> {
+					assertEquals(enabled, request.systemPrompt().contains("spawn_subagent"));
+					if (!history.isEmpty()) {
+						int reminder = request.prompt().indexOf("spawn_subagent");
+						assertEquals(enabled, reminder >= 0);
+						if (enabled) {
+							assertTrue(reminder > request.prompt().lastIndexOf("=== End of conversation ==="));
+							assertTrue(reminder < request.prompt().indexOf("User request:"));
+						}
+					}
+					try (var client = new McpClient(request.endpoint(), request.token())) {
+						var names = client.listTools().stream().map(McpClient.ToolInfo::name).toList();
+						assertTrue(names.contains("get_graph"));
+						for (String name : delegation) {
+							assertEquals(enabled, names.contains(name));
+							if (!enabled) assertThrows(McpClient.McpException.class,
+									() -> client.callTool(name, new JSONObject().put("task", "Review").put("id", 1), TIMEOUT));
+						}
+						var plan = new JSONObject().put("items", List.of("Inspect", "Check outputs")).put("completed", 0);
+						assertFalse(client.callTool(AgentTodos.TOOL, plan, TIMEOUT).isError());
+						var progress = client.callTool(AgentTodos.TOOL, new JSONObject().put("completed", 1), TIMEOUT);
+						assertEquals(enabled, progress.text().contains("spawn_subagent"));
+						if (enabled) {
+							var wait = new JSONObject().put("id", 1);
+							assertTrue(client.callTool("wait_subagent", wait, TIMEOUT).isError());
+							var task = new JSONObject().put("task", "Check outputs");
+							assertFalse(client.callTool("spawn_subagent", task, TIMEOUT).isError());
+							assertFalse(client.callTool("wait_subagent", wait, TIMEOUT).isError());
+						}
+						var done = client.callTool(AgentTodos.TOOL, new JSONObject().put("completed", 2), TIMEOUT);
+						assertFalse(done.text().contains("spawn_subagent"));
+					}
+					return "Checked";
+				}, "ollama:parent", null, null, history, "Check again", List.of(), listener, enabled ? choice : null);
+				assertEquals(enabled ? 1 : 0, listener.logs.size());
+				history.put(new JSONObject().put("role", "user").put("content", "Check again"))
+						.put(new JSONObject().put("role", "assistant").put("content", "Checked"));
+			}
+			assertEquals(3, ollama.chatRequests.size());
 		} finally {
 			service.shutdown();
 			ollama.stop();
@@ -234,10 +293,10 @@ class SubagentsTest {
 
 	@Test void parallelJobsBelongToOneTurnAndStopWithIt() throws Exception {
 		for (boolean explicitStop : List.of(true, false)) {
-			var started = new CountDownLatch(4);
-			var stopped = new CountDownLatch(4);
+			var started = new Semaphore(0);
+			var stopped = new CountDownLatch(5);
 			var service = new NeuMcpAgentService(null, () -> {
-				started.countDown();
+				started.release();
 				try {
 					new CountDownLatch(1).await(15, TimeUnit.SECONDS);
 				} catch (InterruptedException e) {
@@ -253,8 +312,12 @@ class SubagentsTest {
 						var task = new JSONObject().put("task", "Review");
 						for (int i = 0; i < 4; i++)
 							assertFalse(client.callTool("spawn_subagent", task, TIMEOUT).isError());
-						assertTrue(started.await(5, TimeUnit.SECONDS));
+						assertTrue(started.tryAcquire(4, 5, TimeUnit.SECONDS));
 						assertTrue(client.callTool("spawn_subagent", task, TIMEOUT).isError());
+						var plan = new JSONObject().put("items", List.of("Inspect", "Build", "Test")).put("completed", 0);
+						assertFalse(client.callTool(AgentTodos.TOOL, plan, TIMEOUT).isError());
+						var progress = new JSONObject().put("completed", 1);
+						assertFalse(client.callTool(AgentTodos.TOOL, progress, TIMEOUT).text().contains("spawn_subagent"));
 						var poll = new JSONObject().put("id", 1).put("wait_seconds", 0);
 						assertTrue(client.callTool("wait_subagent", poll, TIMEOUT).text().contains("still running"));
 						service.newSession(null).run((other, ignored) -> {
@@ -266,6 +329,10 @@ class SubagentsTest {
 						listener.logs.get(1).stop.run();
 						assertTrue(client.callTool("wait_subagent", poll, TIMEOUT).text().contains("stopped"));
 						assertTrue(client.callTool("wait_subagent", poll.put("id", 2), TIMEOUT).text().contains("still running"));
+						progress.put("completed", 2);
+						assertTrue(client.callTool(AgentTodos.TOOL, progress, TIMEOUT).text().contains("spawn_subagent"));
+						assertFalse(client.callTool("spawn_subagent", task, TIMEOUT).isError());
+						assertTrue(started.tryAcquire(5, TimeUnit.SECONDS));
 						assertTrue(session.isRunning());
 						if (explicitStop) {
 							session.stop();
@@ -274,7 +341,7 @@ class SubagentsTest {
 					}
 					return "done";
 				}, "ollama:helper", null, null, null, "", listener);
-				assertEquals(4, listener.logs.size());
+				assertEquals(5, listener.logs.size());
 				for (Log log : listener.logs.values()) {
 					assertTrue(log.ended.await(5, TimeUnit.SECONDS));
 					assertInstanceOf(McpAgent.StoppedException.class, log.failure);

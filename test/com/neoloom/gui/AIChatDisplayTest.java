@@ -354,6 +354,18 @@ public final class AIChatDisplayTest {
 		check(AIChatDisplay.modelDisplayName("anthropic:claude-sonnet-5-6").equals("Sonnet 5.6"), "Sonnet 5.6 label");
 		check(AIChatDisplay.modelDisplayName("anthropic:claude-opus-5-5").equals("Opus 5.5"), "Claude decimal version");
 		check(AIChatDisplay.modelDisplayName("anthropic:claude-sonnet-5").equals("Sonnet 5"), "Claude major version");
+		check(chat.getAvailableModels().contains("openrouter:openrouter/auto"), "OpenRouter is selectable");
+		String custom = "openrouter:vendor/model:free";
+		String parent = chat.getSelectedModel();
+		try {
+			chat.setSelectedModel(custom);
+			check(custom.equals(chat.getSelectedModel()), "OpenRouter keeps model variants");
+			check("auto".equals(chat.getReasoningEffort()), "OpenRouter starts with model defaults");
+			var restored = new AIChatDisplay(createPanel(), "", WIDTH, HEIGHT, com.jinteractive.main.Fonts.FONT);
+			check(custom.equals(restored.getSelectedModel()), "custom OpenRouter model survives reopening the panel");
+		} finally {
+			chat.setSelectedModel(parent);
+		}
 		String local = "ollama:gpt-6.3-astra:latest";
 		check(AIChatDisplay.modelDisplayName(local).equals(local), "local models keep their tags");
 		check(chat.getAvailableModels().contains("openai:gpt-6.3-astra"), "model selection retains provider IDs");
@@ -569,14 +581,24 @@ public final class AIChatDisplayTest {
 			var menu = (Rectangle) get(chat, "modelDropdownRect");
 			check(menu.x >= 0 && menu.getMaxX() <= 440, "subagent dropdown fits narrow panel");
 			List<?> rows = (List<?>) get(chat, "modelDropdownItems");
-			check(rows.size() == chat.getAvailableModels().size() + 1, "parent catalog plus inheritance");
+			check(rows.size() == chat.getAvailableModels().size() + 3, "parent catalog plus inheritance, Off and custom OpenRouter ID");
 			int index = parent.equals(chat.getAvailableModels().getFirst()) ? 1 : 0;
 			String child = chat.getAvailableModels().get(index);
-			clickPicker(chat, new Rectangle(menu.x, menu.y + 4 + 28 * (index + 2), menu.width, 28));
+			clickPicker(chat, new Rectangle(menu.x, menu.y + 4 + 28 * (index + 3), menu.width, 28));
 			check(chat.getSubagentModel().equals(child), "select independent subagent model");
 			check(chat.getSelectedModel().equals(parent), "parent unchanged");
 			check(child.equals(preferences.get("subagentModel", "")), "subagent model saved independently");
 			render(chat, null);
+			clickPicker(chat, button);
+			render(chat, null);
+			menu = (Rectangle) get(chat, "modelDropdownRect");
+			clickPicker(chat, new Rectangle(menu.x, menu.y + 4 + 28, menu.width, 28));
+			check(chat.getSubagentModel() == null && parent.equals(chat.getSelectedModel()), "Off only disables children");
+			check("off".equals(preferences.get("subagentModel", "")), "Off saved");
+			var restored = new AIChatDisplay(createPanel(), "", WIDTH, HEIGHT, com.jinteractive.main.Fonts.FONT);
+			check(restored.getSubagentModel() == null, "Off survives reopening the panel");
+			render(chat, null);
+			Display.setHovered(chat);
 			clickPicker(chat, button);
 			render(chat, null);
 			menu = (Rectangle) get(chat, "modelDropdownRect");

@@ -66,6 +66,7 @@ import com.jinteractive.main.Fonts;
 import com.jinteractive.main.GraphicsPanel;
 import com.jinteractive.math.Vector2D;
 import com.loom.LoomSettings;
+import com.loom.agent.AgentProviderType;
 import com.loom.graph.nodes.OllamaListModelsNode;
 import com.neoloom.gui.AIChatDisplay.ChatMessage.MessageType;
 import com.neoloom.gui.callbacks.AIChatCallback;
@@ -170,6 +171,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	private static final String[] CODEX_REASONING_EFFORT_OPTIONS = { "none", "low", "medium", "high", "xhigh",
 			"max" };
 	private static final String[] CLAUDE_REASONING_EFFORT_OPTIONS = { "low", "medium", "high", "xhigh", "max" };
+	private static final String[] OPENROUTER_REASONING_EFFORT_OPTIONS = { "auto", "off", "low", "medium", "high", "xhigh" };
 	private static final String[] LOCAL_REASONING_EFFORT_OPTIONS = { "off", "on", "low", "medium", "high" };
 
 	/** How a message is drawn. */
@@ -348,7 +350,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	private final List<ModelItem> modelDropdownItems = new ArrayList<>();
 
-	// Thinking level per effort group ("openai", "anthropic", "local"); set from
+	// Thinking level per effort group; set from
 	// the AI settings page.
 	private final Map<String, String> reasoningEffortByGroup = new LinkedHashMap<>();
 	private boolean thinkingDropdownOpen = false;
@@ -725,6 +727,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 				Arrays.asList("claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5",
 						"claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5",
 						"claude-haiku-5-5", "claude-opus-5", "claude-fable-5", "claude-sonnet-5", "claude-haiku-4-5"));
+		providerModels.put("openrouter", new ArrayList<>(AgentProviderType.OPENROUTER.suggestedModels()));
+		addOpenRouterModel(savedModel(SELECTED_MODEL_KEY));
+		addOpenRouterModel(savedModel(SUBAGENT_MODEL_KEY));
 		// Models Neu runs itself, with no server: LFM3 through the System One worker.
 		providerModels.put(LocalMcpAgent.PROVIDER, Arrays.asList(LocalMcpAgent.LFM3_TEXT));
 
@@ -743,6 +748,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	private static final String SELECTED_MODEL_KEY = "selectedModel";
 	private static final String SUBAGENT_MODEL_KEY = "subagentModel";
+	private static final String SUBAGENTS_OFF = "off"; // Model IDs always include a provider prefix.
 
 	private static Preferences preferences() {
 		return Preferences.userRoot().node("com/neoloom/aichat");
@@ -1019,7 +1025,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		g2d.drawString("Agent", titleX, NeuUI.baseline(tfm, headerMid));
 		int maxChildWidth = Math.min(300, newChatButton.x - titleX - 136);
 		String childLabel = "Subagents · Same as parent";
-		if (!subagentModel.isEmpty()) {
+		if (SUBAGENTS_OFF.equals(subagentModel)) {
+			childLabel = "Subagents · Off";
+		} else if (!subagentModel.isEmpty()) {
 			String label = modelDisplayName(subagentModel);
 			childLabel = "Subagents · " + label.substring(label.indexOf(':') + 1);
 		} else if (bfm.stringWidth(childLabel) + 36 > maxChildWidth) {
@@ -1262,6 +1270,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return switch (providerFor(model)) {
 		case "openai" -> "CODEX";
 		case "anthropic" -> "CLAUDE CODE";
+		case "openrouter" -> "OPENROUTER";
 		case "ollama" -> "OLLAMA";
 		default -> "LOCAL";
 		};
@@ -1269,6 +1278,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	private static String thinkingDetail(String level) {
 		return switch (level) {
+		case "auto" -> "model default";
 		case "none", "off" -> "answer directly";
 		case "on" -> "think before answering";
 		case "low" -> "fastest";
@@ -1290,6 +1300,38 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return ChatMarkdown.ellipsize(fm, text, maxWidth);
 	}
 
+	private static final String OPENROUTER_PREFIX = "openrouter:";
+
+	private void addOpenRouterModel(String id) {
+		List<String> models = providerModels.get("openrouter");
+		if (models == null || id == null || !id.startsWith(OPENROUTER_PREFIX)) return;
+		String model = id.substring(OPENROUTER_PREFIX.length());
+		if (!model.isBlank() && !models.contains(model)) models.add(model);
+	}
+
+	private void chooseModel(String id, boolean child) {
+		if (OPENROUTER_PREFIX.equals(id)) {
+			String current = child ? subagentModel : selectedModel;
+			String initial = current.startsWith(id) ? current.substring(id.length()) : "";
+			HostDialogs.input("OpenRouter", "Model ID, e.g. openrouter/auto", initial, value -> {
+				if (value == null || value.isBlank()) return;
+				String model = value.strip();
+				if (model.startsWith(id)) model = model.substring(id.length());
+				if (model.isBlank()) return;
+				addOpenRouterModel(id + model);
+				rebuildAvailableModels();
+				chooseModel(id + model, child);
+			});
+		} else if (child) {
+			subagentModel = id;
+			saveModel(SUBAGENT_MODEL_KEY, id);
+		} else {
+			selectedModel = id;
+			saveModel(SELECTED_MODEL_KEY, id);
+			if (callback != null) callback.onModelChanged(id);
+		}
+	}
+
 	private void openModelDropdown(boolean subagent) {
 		choosingSubagent = subagent;
 		modelDropdownOpen = true;
@@ -1309,10 +1351,11 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		int maxViewportHeight = Math.max(120, Math.min(500, height - dropdownY - PADDING));
 
 		// Precompute total content height: headers + models
-		int rows = choosingSubagent ? 1 : 0;
+		int rows = choosingSubagent ? 2 : 0;
 		for (Map.Entry<String, List<String>> e : providerModels.entrySet()) {
 			rows += 1; // header
 			rows += e.getValue().size();
+			if ("openrouter".equals(e.getKey())) rows++;
 		}
 		int contentHeight = rows * rowHeight + 8; // padding
 		int viewportHeight = Math.min(contentHeight, maxViewportHeight);
@@ -1335,6 +1378,11 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			drawMenuRow(g2d, same, "Same as parent", null, selected.isEmpty(), true);
 			anyHovered = same.contains(lastMouse);
 			yCursor += rowHeight;
+			Rectangle off = new Rectangle(dropdownX, yCursor, dropdownWidth, rowHeight);
+			modelDropdownItems.add(new ModelItem(off, SUBAGENTS_OFF));
+			drawMenuRow(g2d, off, "Off", null, SUBAGENTS_OFF.equals(selected), true);
+			anyHovered |= off.contains(lastMouse);
+			yCursor += rowHeight;
 		}
 
 		for (Map.Entry<String, List<String>> e : providerModels.entrySet()) {
@@ -1356,6 +1404,15 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 					String label = modelDisplayName(fullName);
 					drawMenuRow(g2d, itemRect, label.substring(label.indexOf(':') + 1), null,
 							fullName.equals(selected), true);
+				}
+				yCursor += rowHeight;
+			}
+			if ("openrouter".equals(provider)) {
+				Rectangle other = new Rectangle(dropdownX, yCursor, dropdownWidth, rowHeight);
+				modelDropdownItems.add(new ModelItem(other, OPENROUTER_PREFIX));
+				if (other.intersects(modelDropdownRect)) {
+					anyHovered |= other.contains(lastMouse);
+					drawMenuRow(g2d, other, "Other model…", null, false, true);
 				}
 				yCursor += rowHeight;
 			}
@@ -3166,13 +3223,15 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	/** Groups models by which thinking-level scale they use. */
 	public static final String EFFORT_GROUP_OPENAI = "openai";
 	public static final String EFFORT_GROUP_ANTHROPIC = "anthropic";
+	public static final String EFFORT_GROUP_OPENROUTER = "openrouter";
 	public static final String EFFORT_GROUP_LOCAL = "local";
 	public static final String DEFAULT_REASONING_EFFORT = "medium";
 
-	/** "openai", "anthropic" or "local" for {@code model} ("provider:model"). */
+	/** Group whose thinking preference applies to {@code model} ("provider:model"). */
 	public static String effortGroup(String model) {
 		String provider = providerFor(model);
-		if (EFFORT_GROUP_OPENAI.equals(provider) || EFFORT_GROUP_ANTHROPIC.equals(provider)) {
+		if (EFFORT_GROUP_OPENAI.equals(provider) || EFFORT_GROUP_ANTHROPIC.equals(provider)
+				|| EFFORT_GROUP_OPENROUTER.equals(provider)) {
 			return provider;
 		}
 		return EFFORT_GROUP_LOCAL;
@@ -3186,6 +3245,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		if (EFFORT_GROUP_ANTHROPIC.equals(group)) {
 			return CLAUDE_REASONING_EFFORT_OPTIONS.clone();
 		}
+		if (EFFORT_GROUP_OPENROUTER.equals(group)) return OPENROUTER_REASONING_EFFORT_OPTIONS.clone();
 		return LOCAL_REASONING_EFFORT_OPTIONS.clone();
 	}
 
@@ -3203,6 +3263,8 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		case EFFORT_GROUP_ANTHROPIC:
 			// Claude Code's --effort is not supported by Haiku 4.5.
 			return name.startsWith("claude-haiku-4") ? new String[0] : CLAUDE_REASONING_EFFORT_OPTIONS.clone();
+		case EFFORT_GROUP_OPENROUTER:
+			return OPENROUTER_REASONING_EFFORT_OPTIONS.clone();
 		case "ollama":
 			// Ollama takes low/medium/high only for gpt-oss, which cannot turn thinking
 			// off; every other model takes a plain on/off.
@@ -3240,9 +3302,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 
 	/** Normalizes {@code effort} to a level valid for {@code group}. */
 	public static String normalizeReasoningEffortForGroup(String group, String effort) {
-		String sample = EFFORT_GROUP_OPENAI.equals(group) || EFFORT_GROUP_ANTHROPIC.equals(group) ? group + ":model"
-				: "ollama:model";
-		return normalizeReasoningEffort(sample, effort);
+		return normalizeReasoningEffort(group + ":model", effort);
 	}
 
 	private static String providerFor(String model) {
@@ -3261,6 +3321,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 	public static String normalizeReasoningEffort(String model, String effort) {
 		String provider = providerFor(model);
 		String value = effort == null ? "" : effort.toLowerCase().trim();
+		if (EFFORT_GROUP_OPENROUTER.equals(provider)) {
+			if ("none".equals(value)) return "off";
+			return Arrays.asList(OPENROUTER_REASONING_EFFORT_OPTIONS).contains(value) ? value : "auto";
+		}
 		if ("openai".equals(provider)) {
 			if (Arrays.asList(CODEX_REASONING_EFFORT_OPTIONS).contains(value)) {
 				return value;
@@ -3287,9 +3351,13 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return Arrays.asList(LOCAL_REASONING_EFFORT_OPTIONS).contains(value) ? value : "off";
 	}
 
+	public static String defaultReasoningEffort(String group) {
+		return EFFORT_GROUP_OPENROUTER.equals(group) ? "auto" : DEFAULT_REASONING_EFFORT;
+	}
+
 	public String getReasoningEffort(String group) {
 		return normalizeReasoningEffortForGroup(group,
-				reasoningEffortByGroup.getOrDefault(group, DEFAULT_REASONING_EFFORT));
+				reasoningEffortByGroup.getOrDefault(group, defaultReasoningEffort(group)));
 	}
 
 	/** Sets the thinking level used for every model in {@code group}. */
@@ -3593,14 +3661,7 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			if (modelDropdownRect != null && modelDropdownRect.contains(p)) {
 				for (ModelItem item : modelDropdownItems) {
 					if (!item.bounds().contains(p)) continue;
-					if (choosingSubagent) {
-						subagentModel = item.id();
-						saveModel(SUBAGENT_MODEL_KEY, subagentModel);
-					} else {
-						selectedModel = item.id();
-						saveModel(SELECTED_MODEL_KEY, selectedModel);
-						if (callback != null) callback.onModelChanged(selectedModel);
-					}
+					chooseModel(item.id(), choosingSubagent);
 					break;
 				}
 			}
@@ -5258,7 +5319,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 		return selectedModel;
 	}
 
+	/** Resolve inheritance at send time. Null disables delegation for the turn. */
 	public String getSubagentModel() {
+		if (SUBAGENTS_OFF.equals(subagentModel)) return null;
 		return subagentModel.isEmpty() ? selectedModel : subagentModel;
 	}
 
@@ -5267,6 +5330,10 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			return;
 		// Accept both "provider:model" and legacy "model" only
 		if (model.contains(":")) {
+			if (model.startsWith(OPENROUTER_PREFIX) && !availableModels.contains(model)) {
+				addOpenRouterModel(model);
+				rebuildAvailableModels();
+			}
 			if (availableModels.contains(model)) {
 				this.selectedModel = model;
 				saveModel(SELECTED_MODEL_KEY, model);
@@ -5376,6 +5443,9 @@ public class AIChatDisplay extends Display implements KeyListener, MouseListener
 			return null;
 		}
 
+		if ("openrouter".equals(providerFor(model))) {
+			return "OpenRouter reached a usage limit. Check your credits or try another model.\n\n" + firstMeaningfulLine(text);
+		}
 		StringBuilder sb = new StringBuilder();
 		sb.append(cliNameFor(model, lower)).append(" hit its usage limit, so Magic Hand can't generate any more code.");
 		String reset = describeResetTime(text);

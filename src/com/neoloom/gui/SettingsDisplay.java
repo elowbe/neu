@@ -69,6 +69,7 @@ import com.neoloom.main.Neu;
 import com.neoloom.main.NeuFiles;
 import com.neoloom.main.NeuGraph;
 import com.neoloom.main.NeuTools;
+import com.neoloom.main.OllamaAgentOption;
 import com.neoloom.project.ContainerSettings;
 import com.neoloom.project.NeuProject;
 import com.neoloom.mcp.ClaudeConfigProfile;
@@ -1623,7 +1624,7 @@ public class SettingsDisplay extends Display implements KeyListener {
             y += 157;
             drawCard(g, new Rectangle(area.x, y, area.width, 204));
             option(g, remoteBounds, x, y + 12, width, remote, "Allow external review providers",
-                    "Allow Codex, Claude and Ollama. Turn off to use only Neu’s built-in local model or ask me.");
+                    "Allow Codex, Claude, OpenRouter and Ollama. Turn off to use only Neu’s built-in local model or ask me.");
             option(g, downloadsBounds, x, y + 76, width, downloads, "Review downloads and dependencies myself",
                     "Ask me about unapproved modules that declare external model files or Python packages.");
             option(g, rememberBounds, x, y + 140, width, remember, "Remember approvals",
@@ -1692,6 +1693,7 @@ public class SettingsDisplay extends Display implements KeyListener {
                 new EffortRow(AIChatDisplay.EFFORT_GROUP_OPENAI, "Codex", "OpenAI models via the Codex CLI."),
                 new EffortRow(AIChatDisplay.EFFORT_GROUP_ANTHROPIC, "Claude Code",
                         "Anthropic models via Claude Code."),
+                new EffortRow(AIChatDisplay.EFFORT_GROUP_OPENROUTER, "OpenRouter", "Set OPENROUTER_API_KEY in Runtime."),
                 new EffortRow(AIChatDisplay.EFFORT_GROUP_LOCAL, "Local models", "Ollama and other local models.") };
         private final TextEditor instructions;
         private final TextEditor stepLimit;
@@ -1711,8 +1713,8 @@ public class SettingsDisplay extends Display implements KeyListener {
                     "Describe your preferences for the agent…");
             JSONObject saved = settings.optJSONObject(Neu.REASONING_EFFORT_SETTING);
             for (EffortRow row : rows) {
-                String value = saved == null ? AIChatDisplay.DEFAULT_REASONING_EFFORT
-                        : saved.optString(row.group(), AIChatDisplay.DEFAULT_REASONING_EFFORT);
+                String fallback = AIChatDisplay.defaultReasoningEffort(row.group());
+                String value = saved == null ? fallback : saved.optString(row.group(), fallback);
                 efforts.put(row.group(), AIChatDisplay.normalizeReasoningEffortForGroup(row.group(), value));
             }
         }
@@ -1758,7 +1760,7 @@ public class SettingsDisplay extends Display implements KeyListener {
             Rectangle limitCard = new Rectangle(area.x, top, area.width, 66);
             drawCard(g2d, limitCard);
             int inputX = area.x + area.width - 20 - 342;
-            drawFieldLabel(g2d, "Step limit per message", "Ollama and local models. Use 0 for unlimited.",
+            drawFieldLabel(g2d, "Step limit per message", "OpenRouter and local models. Use 0 for unlimited.",
                     x, top + 24, inputX - x - 8);
             Integer limit = AgentGuidance.parseStepLimit(stepLimit.value);
             drawTextInput(g2d, stepLimit, new Rectangle(inputX, top + 16, 100, 34), limit == null);
@@ -2656,54 +2658,106 @@ public class SettingsDisplay extends Display implements KeyListener {
     }
 
     private final class OllamaPage extends FormPage {
+        private static final String DEFAULT_URL = "http://localhost:11434";
         private final TextEditor url = new TextEditor(
-                OllamaUtility.HOST_URL == null ? "http://localhost:11434" : OllamaUtility.HOST_URL,
-                "http://localhost:11434");
-        private Rectangle resetBounds = new Rectangle();
+                OllamaUtility.HOST_URL == null ? DEFAULT_URL : OllamaUtility.HOST_URL, DEFAULT_URL);
+        private final Rectangle resetUrl = new Rectangle();
+        private final Rectangle resetOptions = new Rectangle();
+        private final LinkedHashMap<OllamaAgentOption, TextEditor> fields = new LinkedHashMap<>();
+
+        OllamaPage() {
+            JSONObject options = OllamaAgentOption.load();
+            for (OllamaAgentOption option : OllamaAgentOption.values()) {
+                String placeholder = switch (option) {
+                case CONTEXT -> "Auto · based on memory and model";
+                case MAX_TOKENS -> "Auto · 25% of context, at least 4,096";
+                default -> option.defaultValue.toString();
+                };
+                fields.put(option, new TextEditor(options.optString(option.key), placeholder));
+            }
+        }
 
         @Override
         public PageInfo info() {
             return new PageInfo("ai.ollama", "Artificial Intelligence", "Ollama", "Ollama",
-                    "Configure the local or remote language-model server.");
+                    "Configure the server and the AI agent’s context length, maximum tokens, temperature and sampling.");
         }
 
         @Override
         public void draw(SettingsDisplay host, Graphics2D g2d, Rectangle area) {
             int y = drawHeader(g2d, area);
-            Rectangle card = new Rectangle(area.x, y, area.width, 133);
-            drawCard(g2d, card);
-            int x = card.x + 20;
-            drawFieldLabel(g2d, "Server URL", "The Ollama endpoint used by Neu's AI features.", x, card.y + 28);
-            drawTextInput(g2d, url, new Rectangle(x, card.y + 57, card.width - 40, 38), false);
-            resetBounds = new Rectangle(card.x, card.y + card.height + 16, 160, 36);
-            drawButton(g2d, resetBounds, "Restore defaults", false);
+            int x = area.x + 20;
+            int width = area.width - 40;
+            drawCard(g2d, new Rectangle(area.x, y, area.width, 106));
+            drawFieldLabel(g2d, "Server URL", "The Ollama endpoint used by Neu’s AI features.", x, y + 24);
+            resetUrl.setBounds(x + width - 116, y + 54, 116, 34);
+            drawTextInput(g2d, url, new Rectangle(x, y + 54, width - 126, 34),
+                    validateHttpUrl(url.getValue(), "Ollama") != null);
+            drawButton(g2d, resetUrl, "Reset URL", false);
+
+            y += 118;
+            drawCard(g2d, new Rectangle(area.x, y, area.width, 340));
+            drawFieldLabel(g2d, "AI agent", "Changes apply on the next message. Clear a field to use its default.",
+                    x, y + 24, width - 170);
+            resetOptions.setBounds(x + width - 158, y + 14, 158, 32);
+            drawButton(g2d, resetOptions, "Restore defaults", false);
+
+            int column = (width - 20) / 2;
+            int i = 0;
+            for (var field : fields.entrySet()) {
+                OllamaAgentOption option = field.getKey();
+                TextEditor editor = field.getValue();
+                int left = x + (i % 2) * (column + 20);
+                int top = y + 72 + (i / 2) * 92;
+                drawFieldLabel(g2d, option.label, option.help, left, top, column);
+                drawTextInput(g2d, editor, new Rectangle(left, top + 30, column, 34),
+                        option.error(editor.getValue()) != null);
+                i++;
+            }
         }
 
         @Override
         public void onMouseDown(SettingsDisplay host, Vector2D local, Rectangle area) {
+            clearEditorFocus();
             if (url.bounds.contains(local.x, local.y)) {
                 focusEditor(url, (int) local.x);
-            } else if (resetBounds.contains(local.x, local.y)) {
-                url.setValue("http://localhost:11434");
-                clearEditorFocus();
+            } else if (resetUrl.contains(local.x, local.y)) {
+                url.setValue(DEFAULT_URL);
+            } else if (resetOptions.contains(local.x, local.y)) {
+                fields.forEach((option, editor) -> editor.setValue(
+                        option.defaultValue == null ? "" : option.defaultValue.toString()));
             } else {
-                clearEditorFocus();
+                for (TextEditor editor : fields.values()) {
+                    if (editor.bounds.contains(local.x, local.y)) {
+                        focusEditor(editor, (int) local.x);
+                        return;
+                    }
+                }
             }
         }
 
         @Override
         public String validate() {
-            return validateHttpUrl(url.getValue(), "Ollama");
+            String error = validateHttpUrl(url.getValue(), "Ollama");
+            if (error != null) return error;
+            for (var field : fields.entrySet()) {
+                error = field.getKey().error(field.getValue().getValue());
+                if (error != null) return error;
+            }
+            return null;
         }
 
         @Override
-        public void save() throws Exception {
-            String normalized = normalizeUrl(url.getValue(), "http://localhost:11434");
-            OllamaUtility.HOST_URL = normalized;
+        public void save() {
+            String normalized = normalizeUrl(url.getValue(), DEFAULT_URL);
+            JSONObject options = new JSONObject();
+            fields.forEach((option, editor) -> options.put(option.key, option.parse(editor.getValue())));
             LoomSettings.edit(json -> {
                 json.put("llm_server_url", normalized);
                 json.put("ollama_host", normalized);
+                json.put(OllamaAgentOption.SETTINGS_KEY, options);
             });
+            OllamaUtility.HOST_URL = normalized;
         }
     }
 
@@ -3593,7 +3647,7 @@ public class SettingsDisplay extends Display implements KeyListener {
     }
 
     private final class EnvironmentPage extends FormPage {
-        private static final String[] QUICK_KEYS = { "OPENAI_API_KEY", "CLAUDE_API_KEY", "GROQ_API_KEY",
+        private static final String[] QUICK_KEYS = { "OPENAI_API_KEY", "OPENROUTER_API_KEY", "CLAUDE_API_KEY", "GROQ_API_KEY",
                 "CLAUDE_CLI_PATH", "CODEX_CLI_PATH" };
 
         private final class EnvEntry {

@@ -26,7 +26,7 @@ public final class BenchmarkScorer {
 	}
 	private static final String[] FORBIDDEN_NODE_FRAGMENTS = { "readfile", "writefile", "directory", "http",
 			"curl", "browser", "websearch", "download", "upload", "environmentvariable", "random", "clock",
-			"datenode", "uuid", "openai", "anthropic", "claude", "ollama", "gemini", "groq", "codingagent",
+			"datenode", "uuid", "openai", "openrouter", "anthropic", "claude", "ollama", "gemini", "groq", "codingagent",
 			"modulenode" };
 	private static final String[] FORBIDDEN_SCRIPT_FRAGMENTS = { "java.io", "java.net", "java.nio.file",
 			"system.getenv", "system.getproperty", "system.currenttimemillis", "system.nanotime", "math.random",

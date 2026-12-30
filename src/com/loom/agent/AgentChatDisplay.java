@@ -856,6 +856,7 @@ public class AgentChatDisplay extends Display {
 		return switch (provider) {
 		case CLAUDE -> CLAUDE_COLOR;
 		case OPENAI -> OPENAI_COLOR;
+		case OPENROUTER -> new Color(0x99A9FF);
 		case OLLAMA -> OLLAMA_COLOR;
 		};
 	}
@@ -994,6 +995,7 @@ public class AgentChatDisplay extends Display {
 			case OLLAMA -> " — local models";
 			case CLAUDE -> " — Claude Code login";
 			case OPENAI -> " — Codex login";
+			case OPENROUTER -> " — OPENROUTER_API_KEY";
 			};
 			JCheckBoxMenuItem item = new JCheckBoxMenuItem(type.label + hint, type == activeProvider);
 			group.add(item);
