@@ -18,6 +18,7 @@ import org.json.JSONObject;
 import com.loom.agent.stats.AgentStats;
 import com.loom.localmodels.LocalModelManager;
 import com.neoloom.main.AgentGuidance;
+import com.neoloom.main.OllamaAgentOption;
 import com.neoloom.mcp.McpClient.CallResult;
 import com.neoloom.mcp.McpClient.ToolInfo;
 import com.neoloom.mcp.OllamaClient.ChatResult;
@@ -124,8 +125,10 @@ public final class OllamaMcpAgent implements McpAgent {
 		boolean nativeTools = info.supportsTools();
 		boolean retryingGlimmerCall = false;
 		Object think = thinkValue(request.reasoningEffort(), info);
-		int numCtx = numCtx(info, ollamaUrl.get());
-		int numPredict = numPredict(numCtx);
+		JSONObject options = OllamaAgentOption.load();
+		int numCtx = numCtx(info, ollamaUrl.get(), options.optInt("num_ctx"));
+		int maxTokens = options.optInt("num_predict");
+		options.put("num_ctx", numCtx).put("num_predict", numPredict(numCtx, maxTokens));
 		listener.onStatus("Ollama " + version + " · " + model + (nativeTools ? "" : " (text tool protocol)"));
 
 		List<JSONObject> messages = new ArrayList<>();
@@ -154,7 +157,7 @@ public final class OllamaMcpAgent implements McpAgent {
 			compact(messages, numCtx);
 
 			JSONObject body = new JSONObject().put("model", model).put("messages", new JSONArray(messages))
-					.put("options", options(numCtx, numPredict));
+					.put("options", options);
 			if (nativeTools && !tools.isEmpty()) {
 				body.put("tools", ollamaTools(tools));
 				if (retryingGlimmerCall) {
@@ -205,7 +208,7 @@ public final class OllamaMcpAgent implements McpAgent {
 				}
 				if (isOutOfMemory(e) && numCtx > MIN_NUM_CTX) {
 					numCtx = Math.max(MIN_NUM_CTX, numCtx / 2);
-					numPredict = numPredict(numCtx);
+					options.put("num_ctx", numCtx).put("num_predict", numPredict(numCtx, maxTokens));
 					listener.onStatus("Not enough memory; retrying with a " + numCtx + "-token context.");
 					step--;
 					continue;
@@ -256,7 +259,8 @@ public final class OllamaMcpAgent implements McpAgent {
 				messages.add(new JSONObject().put("role", "assistant")
 						.put("content", McpAgent.preview(result.content(), 300) + " [cut off by the output limit]"));
 				messages.add(new JSONObject().put("role", "user").put("content",
-						"Your last reply hit the output limit (" + numPredict + " tokens) and was cut off, so "
+						"Your last reply hit the output limit (" + options.getInt("num_predict")
+								+ " tokens) and was cut off, so "
 								+ "nothing in it was applied. " + WRITE_IN_PIECES
 								+ " If you were answering the user, give a shorter answer."));
 				continue;
@@ -340,7 +344,7 @@ public final class OllamaMcpAgent implements McpAgent {
 						+ "what is left to do."));
 		compact(messages, numCtx);
 		JSONObject body = new JSONObject().put("model", model).put("messages", new JSONArray(messages))
-				.put("options", options(numCtx, numPredict));
+				.put("options", options);
 		StreamFilter filter = new StreamFilter(listener);
 		ChatResult wrapUp = ollama.chat(body, filter::accept, listener::onThinking, request.cancelled(),
 				listener::keepWaiting);
@@ -378,8 +382,8 @@ public final class OllamaMcpAgent implements McpAgent {
 		};
 	}
 
-	/** A local model's context costs this computer's memory, so its profile sets the size. */
-	static int numCtx(ModelInfo info, String serverUrl) {
+	/** Auto uses the local memory profile or the remote default, within the model’s limit. */
+	static int numCtx(ModelInfo info, String serverUrl, int preferred) {
 		String override = System.getenv("NEU_OLLAMA_NUM_CTX");
 		if (override != null) {
 			try {
@@ -388,19 +392,20 @@ public final class OllamaMcpAgent implements McpAgent {
 				// Use the computed value.
 			}
 		}
-		int preferred = LocalModelManager.isLocalUrl(serverUrl) ? LocalModelManager.get().profile().contextTokens()
-				: DEFAULT_NUM_CTX;
-		int ctx = info.contextLength() > 0 ? Math.min(info.contextLength(), preferred) : preferred;
-		return Math.max(Math.min(ctx, info.contextLength() > 0 ? info.contextLength() : ctx), 2048);
+		if (preferred == 0) {
+			preferred = LocalModelManager.isLocalUrl(serverUrl) ? LocalModelManager.get().profile().contextTokens()
+					: DEFAULT_NUM_CTX;
+		}
+		return info.contextLength() > 0 ? Math.min(info.contextLength(), preferred) : preferred;
 	}
 
 	/**
-	 * Caps one reply at a quarter of the context (at least 4,096 tokens, enough
+	 * By default caps one reply at a quarter of the context (at least 4,096 tokens, enough
 	 * for thinking plus a normal tool call). Without a cap a model writing a
 	 * huge tool call runs until the context is full and then fails; with one it
 	 * is cut off early and told to write in pieces.
 	 */
-	static int numPredict(int numCtx) {
+	static int numPredict(int numCtx, int maxTokens) {
 		String override = System.getenv("NEU_OLLAMA_NUM_PREDICT");
 		if (override != null) {
 			try {
@@ -409,11 +414,7 @@ public final class OllamaMcpAgent implements McpAgent {
 				// Use the computed value.
 			}
 		}
-		return Math.max(4096, numCtx / 4);
-	}
-
-	private static JSONObject options(int numCtx, int numPredict) {
-		return new JSONObject().put("num_ctx", numCtx).put("num_predict", numPredict);
+		return Math.min(numCtx, maxTokens > 0 ? maxTokens : Math.max(4096, numCtx / 4));
 	}
 
 	static JSONArray ollamaTools(List<ToolInfo> tools) {

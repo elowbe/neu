@@ -34,7 +34,7 @@ import com.loom.graph.Node;
 public class UiAgentChatNode extends BaseUINode {
 	{
 		nodeDescription = "A complete AI agent chat UI with built-in Ollama, Claude (Claude Code login, one Claude account "
-				+ "per session, chosen per chat and locked once the chat starts) and OpenAI (Codex login) support. The "
+				+ "per session, chosen per chat and locked once the chat starts), OpenAI (Codex login) and OpenRouter (OPENROUTER_API_KEY) support. The "
 				+ "display manages sessions (tabs, history), attachments and media, model selection and the "
 				+ "conversation with the AI by itself. Give it tools as JSON ([{\"name\":...,\"description\":..., "
 				+ "\"parameters\":{JSON Schema}}]); when the AI calls one, toolCall outputs {callId, tool, arguments, "
@@ -42,7 +42,7 @@ public class UiAgentChatNode extends BaseUINode {
 				+ "matches run, like HttpServer routes. The response (text, image, video, audio, link, file or JSON) "
 				+ "goes back to the AI and is shown in the chat. thinkingEffort is the starting effort of new chats "
 				+ "(also changeable per chat in the toolbar; auto or blank lets the model decide). maxThinkingTokens caps "
-				+ "reasoning for Ollama (the reply is cut off and the model is asked to answer) and Claude; "
+				+ "reasoning for Ollama (the reply is cut off and the model is asked to answer), Claude and OpenRouter; "
 				+ "contextLength (num_ctx) and temperature apply to Ollama. Width/height 0 fill the container or window.";
 	}
 
@@ -56,8 +56,7 @@ public class UiAgentChatNode extends BaseUINode {
 		addAttribute(new Attribute(this, String.class, "label", IOState.INPUT, false));
 		addAttribute(new Attribute(this, JSONArray.class, "tools", IOState.INPUT, false));
 		addAttribute(new Attribute(this, String.class, "systemPrompt", IOState.INPUT, false));
-		addAttribute(new Attribute(this, String.class, "provider", IOState.INPUT, false)
-				.setOptions(AgentProviderType.OLLAMA.id, AgentProviderType.CLAUDE.id, AgentProviderType.OPENAI.id));
+		addAttribute(new Attribute(this, String.class, "provider", IOState.INPUT, false));
 		addAttribute(new Attribute(this, String.class, "model", IOState.INPUT, false));
 		addAttribute(new Attribute(this, String.class, "claudeProfile", IOState.INPUT, false));
 		addAttribute(new Attribute(this, String.class, "thinkingEffort", IOState.INPUT, false)
@@ -77,6 +76,15 @@ public class UiAgentChatNode extends BaseUINode {
 		setAttributeValue("provider", "ollama");
 		setAttributeValue("width", 0);
 		setAttributeValue("height", 0);
+	}
+
+	/** Older graphs persist the provider choices that were available when saved. */
+	@Override
+	public void addAttribute(Attribute attr) {
+		if ("provider".equals(attr.label) && attr.isInput()) {
+			attr.setOptions(java.util.Arrays.stream(AgentProviderType.values()).map(type -> type.id).toList());
+		}
+		super.addAttribute(attr);
 	}
 
 	@Override

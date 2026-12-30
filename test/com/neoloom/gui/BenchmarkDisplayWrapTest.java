@@ -26,6 +26,7 @@ public final class BenchmarkDisplayWrapTest {
 
 		check(BenchmarkDisplay.isAgentModel("anthropic:claude-opus-5-5"), "Claude models run through Claude Code");
 		check(BenchmarkDisplay.isAgentModel("openai:gpt-6.1-sol"), "OpenAI models run through Codex");
+		check(BenchmarkDisplay.isAgentModel("openrouter:vendor/model:free"), "OpenRouter models run through the agent");
 		check(BenchmarkDisplay.isAgentModel("ollama:qwen3"), "Ollama models run through the Ollama agent");
 		check(BenchmarkDisplay.isAgentModel("local:LFM3-1.7B"), "local models run in Neu");
 		check(!BenchmarkDisplay.isAgentModel("gemini:pro") && !BenchmarkDisplay.isAgentModel("openai:")

@@ -58,6 +58,7 @@ public final class ModelCodeReviewer implements Reviewer {
 		return switch (NeuMcpAgentService.provider(name)) {
 		case "openai" -> new ModelCodeReviewer(name, config, AgentProviderType.OPENAI);
 		case "anthropic" -> new ModelCodeReviewer(name, config, AgentProviderType.CLAUDE);
+		case "openrouter" -> new ModelCodeReviewer(name, config, AgentProviderType.OPENROUTER);
 		case "ollama" -> new ModelCodeReviewer(name, config, AgentProviderType.OLLAMA);
 		case "local" -> name.equalsIgnoreCase("local:" + LocalMcpAgent.LFM3_TEXT)
 				? new ModelCodeReviewer(name, config, null) : null;

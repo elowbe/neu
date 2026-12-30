@@ -26,7 +26,7 @@ import org.json.JSONObject;
 import com.loom.localmodels.LocalModelManager;
 
 /**
- * Shared implementation for local OpenAI-compatible chat completion servers.
+ * Shared implementation for OpenAI-compatible chat completion servers.
  */
 public abstract class BaseOpenAICompatibleChatNode extends Node {
     {
@@ -123,15 +123,7 @@ public abstract class BaseOpenAICompatibleChatNode extends Node {
 		String backend = localModelBackend();
 		try (LocalModelManager.Lease lease = backend == null ? null
 				: LocalModelManager.get().acquire(backend, serverUrl, apiKey, model, () -> !getGraph().isRunning)) {
-			LocalChatCompletionResult result;
-			if (useStreaming) {
-				result = performStreamingChat(this, serverUrl, apiKey, messages, payload, newChatlog);
-			} else {
-				payload.put("messages", messages);
-				JSONObject response = generateChatCompletion(serverUrl, apiKey, payload);
-				result = parseNonStreamingResponseForNode(response);
-				updateAssistantMessage(newChatlog, result.content);
-			}
+			LocalChatCompletionResult result = complete(serverUrl, apiKey, messages, payload, newChatlog, useStreaming);
 
 			setAttribute("streamOutput", result.content);
 			setAttribute("finalOutput", result.content);
@@ -153,6 +145,15 @@ public abstract class BaseOpenAICompatibleChatNode extends Node {
 			setAttribute("newChatlog", new JSONArray());
 			e.printStackTrace();
 		}
+	}
+
+	protected LocalChatCompletionResult complete(String serverUrl, String apiKey, JSONArray messages,
+			JSONObject payload, JSONArray newChatlog, boolean stream) throws Exception {
+		if (stream) return performStreamingChat(this, serverUrl, apiKey, messages, payload, newChatlog);
+		payload.put("messages", messages);
+		LocalChatCompletionResult result = parseNonStreamingResponseForNode(generateChatCompletion(serverUrl, apiKey, payload));
+		updateAssistantMessage(newChatlog, result.content);
+		return result;
 	}
 
 	/** The local server this node talks to, or null when it isn't one Neu manages. */

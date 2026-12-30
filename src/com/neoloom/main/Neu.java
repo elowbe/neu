@@ -965,7 +965,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 
 	MagicHandCodeEditorDisplay editor;
 
-	/** settings.json object of thinking level per effort group ("openai", "anthropic", "local"). */
+	/** settings.json object of thinking level per effort group. */
 	public static final String REASONING_EFFORT_SETTING = "ai_reasoning_effort";
 	private NeuMcpAgentService mcpAgentService;
 
@@ -1132,9 +1132,9 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		JSONObject settings = readSettings();
 		JSONObject efforts = settings.optJSONObject(REASONING_EFFORT_SETTING);
 		for (String group : List.of(AIChatDisplay.EFFORT_GROUP_OPENAI, AIChatDisplay.EFFORT_GROUP_ANTHROPIC,
-				AIChatDisplay.EFFORT_GROUP_LOCAL)) {
-			aiChatDisplay.setReasoningEffort(group, efforts == null ? AIChatDisplay.DEFAULT_REASONING_EFFORT
-					: efforts.optString(group, AIChatDisplay.DEFAULT_REASONING_EFFORT));
+				AIChatDisplay.EFFORT_GROUP_OPENROUTER, AIChatDisplay.EFFORT_GROUP_LOCAL)) {
+			String fallback = AIChatDisplay.defaultReasoningEffort(group);
+			aiChatDisplay.setReasoningEffort(group, efforts == null ? fallback : efforts.optString(group, fallback));
 		}
 		aiChatDisplay.setClaudeConfigProfiles(
 				ClaudeConfigProfile.fromJson(settings.optJSONArray(ClaudeConfigProfile.SETTINGS_KEY)));
@@ -1145,7 +1145,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		}
 	}
 
-	private static JSONObject readSettings() {
+	static JSONObject readSettings() {
 		try {
 			File settings = NeuFiles.settings();
 			if (settings.exists()) {
@@ -1286,7 +1286,7 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 	}
 
 	/**
-	 * Runs the request through {@code tab}'s MCP agent (Claude Code, Codex, Ollama or
+	 * Runs the request through {@code tab}'s MCP agent (Claude Code, Codex, OpenRouter, Ollama or
 	 * local LFM3 driving Neu's MCP server). The run edits that tab's graph and writes
 	 * to its conversation even if the user switches tabs meanwhile.
 	 */
@@ -1296,8 +1296,9 @@ public class Neu extends GraphicsPanel implements AppWindowDisplay.TitleBarHost 
 		String model = aiChatDisplay.getSelectedModel();
 		String effort = AIChatDisplay.normalizeReasoningEffort(model, reasoningEffort);
 		String childModel = aiChatDisplay.getSubagentModel();
-		var subagent = new NeuMcpAgentService.SubagentModel(childModel, AIChatDisplay.reasoningEffortForModel(
-				childModel, aiChatDisplay.getReasoningEffort(AIChatDisplay.effortGroup(childModel))));
+		var subagent = childModel == null ? null : new NeuMcpAgentService.SubagentModel(childModel,
+				AIChatDisplay.reasoningEffortForModel(childModel,
+						aiChatDisplay.getReasoningEffort(AIChatDisplay.effortGroup(childModel))));
 		// Exported before the new message is added, so the history excludes it.
 		JSONArray history = chat.exportMessages();
 		chat.addMessage(AIChatDisplay.ChatMessage.MessageRole.USER, message, images);

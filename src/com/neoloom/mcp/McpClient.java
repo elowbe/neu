@@ -48,7 +48,7 @@ public final class McpClient implements AutoCloseable {
 		}
 	}
 
-	/** @param images base64 data of the result's image content blocks */
+	/** @param images base64 image data, or complete data URLs when requested */
 	public record CallResult(String text, boolean isError, List<String> images) {
 		public CallResult(String text, boolean isError) {
 			this(text, isError, List.of());
@@ -202,6 +202,12 @@ public final class McpClient implements AutoCloseable {
 
 	public CallResult callTool(String name, JSONObject arguments, Duration timeout)
 			throws IOException, InterruptedException {
+		return callTool(name, arguments, timeout, false);
+	}
+
+	/** Chat completions require the MIME type alongside each image. */
+	CallResult callTool(String name, JSONObject arguments, Duration timeout, boolean imageDataUrls)
+			throws IOException, InterruptedException {
 		JSONObject result = callRaw(name, arguments, timeout);
 		StringBuilder text = new StringBuilder();
 		List<String> images = new ArrayList<>();
@@ -218,7 +224,8 @@ public final class McpClient implements AutoCloseable {
 					}
 					text.append(block.optString("text"));
 				} else if ("image".equals(block.optString("type")) && !block.optString("data").isEmpty()) {
-					images.add(block.optString("data"));
+					String data = block.getString("data");
+					images.add(imageDataUrls ? "data:" + block.optString("mimeType", "image/png") + ";base64," + data : data);
 				} else {
 					text.append("[").append(block.optString("type")).append(" content omitted]");
 				}

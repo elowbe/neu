@@ -85,7 +85,7 @@ public final class BenchmarkDisplay extends Display implements KeyListener {
 	private static final int CHART_HEIGHT = 214;
 	private static final int SERIES_WIDTH = 250;
 	private static final long DOUBLE_CLICK_NANOS = 400_000_000L;
-	private static final Set<String> AGENT_PROVIDERS = Set.of("anthropic", "openai", "ollama",
+	private static final Set<String> AGENT_PROVIDERS = Set.of("anthropic", "openai", "openrouter", "ollama",
 			LocalMcpAgent.PROVIDER);
 	private static final Font MONO = new Font(Font.MONOSPACED, Font.PLAIN, 12);
 
@@ -1790,7 +1790,7 @@ public final class BenchmarkDisplay extends Display implements KeyListener {
 			return;
 		}
 		if (!isAgentModel(model)) {
-			setStatus("The MCP agent cannot run '" + model + "'. Pick an Anthropic, OpenAI, Ollama or local model.",
+			setStatus("The MCP agent cannot run '" + model + "'. Pick an Anthropic, OpenAI, OpenRouter, Ollama or local model.",
 					true);
 			return;
 		}
