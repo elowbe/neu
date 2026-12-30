@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.geom.Rectangle2D;
+import java.util.List;
 
 import javax.swing.SwingUtilities;
 
@@ -49,6 +50,8 @@ final class PointerLockTest {
 
 	private void runOnPanel(Runnable test) throws Exception {
 		SwingUtilities.invokeAndWait(() -> {
+			// Focusing the canvas would otherwise start an SDL hardware scan for each pointer test.
+			canvas.getInputSource().simulate(List.of());
 			panel.setBounds(50, 70, 400, 300);
 			try {
 				test.run();
